@@ -1,0 +1,85 @@
+name: Build standalone artifact
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-artifact-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NEXT_TELEMETRY_DISABLED: 1
+  NODE_OPTIONS: --max-old-space-size=4096
+
+jobs:
+  build:
+    name: Build and package standalone
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          # The build stamps APP_REVISION from git, so it needs a real checkout.
+          fetch-depth: 1
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Show toolchain
+        run: |
+          node --version
+          npm --version
+
+      # package-lock.json is gitignored upstream, so `npm ci` has no lockfile.
+      # Dockerfile upstream also uses `npm install` for the same reason.
+      - name: Install dependencies
+        run: |
+          npm install \
+            --no-audit \
+            --no-fund \
+            --fetch-retries=5 \
+            --fetch-retry-factor=2 \
+            --fetch-retry-mintimeout=10000 \
+            --fetch-retry-maxtimeout=120000 \
+            --fetch-timeout=300000
+
+      - name: Build
+        run: npm run build
+
+      - name: Verify standalone output
+        run: |
+          set -eu
+          test -f .next/standalone/server.js
+          test -f .next/standalone/custom-server.js
+          test -d .next/standalone/.next/static
+          test -d .next/standalone/.next/server
+          test -d .next/standalone/public
+          du -sh .next/standalone
+
+      - name: Package standalone
+        run: |
+          set -eu
+          tar czf xrouter-standalone.tar.gz -C .next standalone
+          ls -lh xrouter-standalone.tar.gz
+          echo "SHA256: $(sha256sum xrouter-standalone.tar.gz | cut -d' ' -f1)" \
+            | tee xrouter-standalone.sha256.txt
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: xrouter-standalone
+          path: |
+            xrouter-standalone.tar.gz
+            xrouter-standalone.sha256.txt
+          compression-level: 0
+          retention-days: 30

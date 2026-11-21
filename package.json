@@ -16,7 +16,7 @@
   "scripts": {
     "dev": "cross-env NEXT_DIST_DIR=.next-dev next dev --port 20128 --hostname 127.0.0.1",
     "dev:webpack": "cross-env NEXT_DIST_DIR=.next-dev next dev --port 20128 --hostname 127.0.0.1",
-    "build": "next build --webpack",
+    "build": "next build --turbopack",
     "build:go": "node scripts/build-bridge.mjs",
     "build:go:raw": "go build -trimpath -ldflags=\"-s -w\" -o bin/xrouter ./cmd/xrouter && (which upx >/dev/null 2>&1 && upx --best --lzma bin/xrouter || true)",
     "start": "node --expose-gc --max-old-space-size=512 custom-server.js",
