@@ -345,6 +345,17 @@ export const PROVIDER_CAPABILITIES = {
     // published efforts from low/high/xhigh to low/high/max.
     "deepseek-v4.1-flash": { vision: true, reasoning: true, thinkingFormat: "openai", thinkingCanDisable: true, contextWindow: 1000000, maxOutput: 393216 },
   },
+  // Amazon Quick agent modes — server-routed Claude backends behind the bidi
+  // WS, all 1M context (verified via turn_usage.context_window). fast routes to
+  // claude-haiku-5-5 (reasoning off in its capabilities table); smart →
+  // claude-opus-5-5; balanced/advanced are server-routed. thinking is
+  // thinking_effort (off/low/medium/high/max) — openai format, can be disabled.
+  "aws-quick": {
+    fast:     { vision: true, reasoning: false, contextWindow: 1000000, maxOutput: 64000 },
+    balanced: { vision: true, reasoning: true, thinkingFormat: "openai", thinkingCanDisable: true, contextWindow: 1000000, maxOutput: 64000 },
+    smart:    { vision: true, reasoning: true, thinkingFormat: "openai", thinkingCanDisable: true, contextWindow: 1000000, maxOutput: 64000 },
+    advanced: { vision: true, reasoning: true, thinkingFormat: "openai", thinkingCanDisable: true, contextWindow: 1000000, maxOutput: 64000 },
+  },
   // Poolside Laguna — OpenAI-compatible, all reasoning-capable (32K max output).
   "poolside": {
     "laguna-s-2.1":  { reasoning: true, thinkingFormat: "openai", contextWindow: 1000000, maxOutput: 32000 },
@@ -380,6 +391,17 @@ export const PROVIDER_CAPABILITIES = {
     "poolside/laguna-s-2.1:free":       { tools: true, reasoning: true, thinkingFormat: "nous", contextWindow: 262144, maxOutput: 131072 },
     "poolside/laguna-xs-2.1:free":      { tools: true, reasoning: true, thinkingFormat: "nous", contextWindow: 262144, maxOutput: 32768 },
     "stealth/missingno":                { tools: true, reasoning: true, thinkingFormat: "nous", contextWindow: 262144, maxOutput: 131072 },
+  },
+  // Mistral (probed live 2026-11-24 against api.mistral.ai): the chat schema is
+  // strict — a `thinking` object is a 422 extra_forbidden — so every reasoning
+  // model here rides the "mistral" format (top-level reasoning_effort, clamped to
+  // the model's own set). Large is a genuine reasoning model; medium/small and the
+  // catalog's third-party ids stay untouched because they advertise no effort knob.
+  "mistral": {
+    "mistral-large-latest":       { reasoning: true, thinkingFormat: "mistral", thinkingCanDisable: false, contextWindow: 256000, maxOutput: 64000 },
+    "mistral-large-4":            { reasoning: true, thinkingFormat: "mistral", thinkingCanDisable: false, contextWindow: 256000, maxOutput: 64000 },
+    "mistral-large-4-0":          { reasoning: true, thinkingFormat: "mistral", thinkingCanDisable: false, contextWindow: 256000, maxOutput: 64000 },
+    "mistral-large-2512":         { reasoning: true, thinkingFormat: "mistral", thinkingCanDisable: false, contextWindow: 256000, maxOutput: 64000 },
   },
 };
 
@@ -432,7 +454,11 @@ export const PATTERN_CAPABILITIES = [
 
   // ── Gemini (all 2.0+ multimodal + google_search grounding, 1M ctx) ─
   { pattern: "*gemini*image*",  caps: { vision: true, imageOutput: true, contextWindow: 1048576 } },
-  // Gemini 4 (Argon): no "minimal" tier (400) and no thinkingBudget — LOW/MEDIUM/HIGH only, cannot disable.
+  // Gemini 4 Hydrogen: text/image/video/audio/PDF in, 1M unified window, 64K per request
+  // (models/gemini-4-hydrogen: inputTokenLimit 1048576, outputTokenLimit 65536).
+  // longDecode: a max_tokens above 64K runs CONTINUATION hops up to 1M (utils/geminiLongDecode.js).
+  { pattern: "*gemini-4-hydrogen*", caps: { vision: true, pdf: true, audioInput: true, videoInput: true, reasoning: true, search: true, thinkingFormat: "gemini-level", thinkingCanDisable: false, contextWindow: 1048576, maxOutput: 65536, longDecode: true } },
+  // Gemini 4 (Carbon/Argon): no "minimal" tier (400) and no thinkingBudget — LOW/MEDIUM/HIGH only, cannot disable.
   { pattern: "*gemini-4*",      caps: { vision: true, audioInput: true, videoInput: true, reasoning: true, search: true, thinkingFormat: "gemini-level", thinkingCanDisable: false, contextWindow: 1048576, maxOutput: 65536 } },
   { pattern: "*gemini-3.8*",    caps: { vision: true, audioInput: true, videoInput: true, reasoning: true, search: true, thinkingFormat: "gemini-level", thinkingCanDisable: false, contextWindow: 1048576, maxOutput: 65536 } },
   { pattern: "*gemini-3.7*",    caps: { vision: true, audioInput: true, videoInput: true, reasoning: true, search: true, thinkingFormat: "gemini-level", thinkingCanDisable: false, contextWindow: 1048576, maxOutput: 65536 } },
@@ -780,6 +806,17 @@ export function getCapabilitiesForModel(provider, model) {
     const providerCaps = PROVIDER_CAPABILITIES[provider];
     if (providerCaps?.[model]) return { ...DEFAULT_CAPABILITIES, ...providerCaps[model] };
     if (providerCaps?.[baseModel]) return { ...DEFAULT_CAPABILITIES, ...providerCaps[baseModel] };
+  }
+
+  // 1.5 AWS Quick agent modes (any openai-compatible node, model ids
+  // smart/balanced/advanced/fast): server-side routed Claude models (smart ->
+  // claude-opus-5-5, balanced/advanced -> sonnet-5-5, fast -> haiku-5-5), all 1M
+  // context (verified via turn_usage.context_window).
+  if (String(provider || "").startsWith("openai-compatible-") && ["smart", "balanced", "advanced", "fast"].includes(baseModel)) {
+    return refine(
+      { vision: true, reasoning: baseModel !== "fast", thinkingFormat: "openai", thinkingCanDisable: true, contextWindow: 1000000, maxOutput: 64000 },
+      provider, model
+    );
   }
 
   // 2. Canonical exact, then catalog overlay so provider-scoped models.dev

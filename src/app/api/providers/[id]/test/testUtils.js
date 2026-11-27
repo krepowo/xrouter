@@ -13,6 +13,7 @@ import {
 } from "open-sse/services/nous.js";
 import { refreshNousToken } from "open-sse/services/tokenRefresh.js";
 import { CODEX_CLI_VERSION } from "open-sse/config/appConstants.js";
+import { buildKiroIdentityHeaders } from "open-sse/shared/kiroIdentity.js";
 import {
   refreshProviderCredentials,
   shouldRefreshCredentials,
@@ -27,6 +28,49 @@ import {
   KIMCHI_CONFIG,
 } from "@/lib/oauth/constants/oauth";
 import { buildClineHeaders } from "@/shared/utils/clineAuth";
+
+/**
+ * FreePI health probe.
+ * /me and /me/stats reject CLI tokens with 401 "invalid or expired token" even
+ * while /v1/chat/completions serves traffic, so any GET-based check reports a
+ * healthy account as dead. The only honest signal is one token of real output.
+ */
+async function probeFreePi(connection, effectiveProxy = null) {
+  const token = connection?.accessToken || connection?.apiKey;
+  if (!token) return { valid: false, error: "Missing FreePI token", refreshed: false };
+  try {
+    const res = await fetchWithConnectionProxy(
+      "https://api.freepi.ai/v1/chat/completions",
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          "x-client-version": process.env.FREEPI_CLI_VERSION || "0.6.28",
+          "x-session-id": crypto.randomUUID(),
+        },
+        body: JSON.stringify({
+          model: "particle",
+          messages: [{ role: "user", content: "ping" }],
+          max_tokens: 1,
+          stream: false,
+        }),
+      },
+      effectiveProxy,
+    );
+    if (res.ok) return { valid: true, error: null, refreshed: false };
+    const text = await res.text().catch(() => "");
+    return {
+      valid: false,
+      refreshed: false,
+      error: text.includes("invalid or expired token")
+        ? "FreePI token expired — sign in again"
+        : `FreePI responded ${res.status}`,
+    };
+  } catch (err) {
+    return { valid: false, refreshed: false, error: `FreePI probe failed: ${err.message}` };
+  }
+}
 
 // OAuth provider test endpoints
 const OAUTH_TEST_CONFIG = {
@@ -80,6 +124,59 @@ const OAUTH_TEST_CONFIG = {
     noAuth: true,
   },
   kiro: { checkExpiry: true, refreshable: true },
+  "aws-quick": {
+    // Probe Quick's data plane (entitlements qbs-event): validates the id_token,
+    // the tenant and the account in one call without spending agent-hours.
+    // Uses the shared proxy-aware helper (tenantUrl, else wsHost fallback) so a
+    // connection's proxy and relay settings apply here too.
+    // Refresh is handled here (AWS rotates the refresh token every refresh);
+    // testSingleConnection persists newTokens.
+    checkExpiry: false,
+    refreshable: false,
+    customTest: async (connection, effectiveProxy) => {
+      const psd = connection.providerSpecificData || {};
+      // wsHost is a valid base too (the helper derives https://<wsHost>).
+      if (!psd.tenantUrl && !psd.wsHost) {
+        return { valid: false, error: "Missing Quick tenant/account metadata" };
+      }
+      const { probeAwsQuickEntitlementsResponse } = await import("open-sse/services/usage/aws-quick.js");
+      const probe = (token) => probeAwsQuickEntitlementsResponse(token, psd, effectiveProxy, {
+        signal: AbortSignal.timeout(15000),
+      });
+      let res = await probe(connection.accessToken).catch(() => null);
+      let refreshed = false;
+      let newTokens = null;
+      if ((!res || res.status === 401 || res.status === 403) && connection.refreshToken) {
+        try {
+          const { refreshAwsQuickToken } = await import("open-sse/services/tokenRefresh/aws-quick.js");
+          const merged = await refreshAwsQuickToken(connection.refreshToken, psd, console);
+          if (merged?.accessToken) {
+            refreshed = true;
+            newTokens = {
+              accessToken: merged.accessToken,
+              idToken: merged.idToken,
+              refreshToken: merged.refreshToken || connection.refreshToken,
+              expiresIn: merged.expiresIn,
+            };
+            res = await probe(newTokens.accessToken).catch(() => null);
+          }
+        } catch { /* fall through to the original response's classification */ }
+      }
+      if (res && res.ok) return { valid: true, error: null, refreshed, newTokens };
+      if (res && (res.status === 401 || res.status === 403)) {
+        return { valid: false, error: "Token invalid or revoked", refreshed, newTokens };
+      }
+      // Throttling / upstream outage / timeout says nothing about the
+      // credentials: soft success keeps the connection active with a warning.
+      if (res && (res.status === 408 || res.status === 429 || res.status >= 500)) {
+        return { valid: true, warning: `Quick API returned ${res.status} — quota unknown`, refreshed, newTokens };
+      }
+      if (!res) {
+        return { valid: true, warning: "Quick API probe failed or timed out — quota unknown", refreshed, newTokens };
+      }
+      return { valid: false, error: `Quick API returned ${res.status}`, refreshed, newTokens };
+    },
+  },
   qoder: {
     // Test by hitting Qoder's userinfo endpoint with the device token.
     // refreshable: false because the device-flow refresh endpoint returns
@@ -211,11 +308,12 @@ const OAUTH_TEST_CONFIG = {
     },
   },
   freepi: {
-    url: "https://api.freepi.ai/me/stats",
-    method: "GET",
-    authHeader: "Authorization",
-    authPrefix: "Bearer ",
+    // /me/stats answers 401 "invalid or expired token" for CLI tokens even while
+    // chat completions work (verified against the live account), so a GET probe
+    // marked every healthy FreePI account as expired. Probe the real endpoint.
+    checkExpiry: false,
     refreshable: false,
+    customTest: (connection, effectiveProxy) => probeFreePi(connection, effectiveProxy),
   },
   nous: {
     refreshable: true,
@@ -476,7 +574,7 @@ async function refreshOAuthToken(connection) {
       }
       const response = await fetch(KIRO_CONFIG.socialRefreshUrl, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "User-Agent": "kiro-cli/1.0.0" },
+        headers: { "Content-Type": "application/json", ...buildKiroIdentityHeaders({ refreshToken }) },
         body: JSON.stringify({ refreshToken }),
       });
       if (!response.ok) return null;
@@ -1023,6 +1121,12 @@ async function testApiKeyConnection(connection, effectiveProxy = null) {
           headers: { Authorization: `Bearer ${connection.apiKey}` },
         }, effectiveProxy);
         return { valid: res.ok, error: res.ok ? null : "Invalid API key" };
+      }
+      case "freepi": {
+        // apiKey-mode connections land here (OAuth ones go through customTest);
+        // same reason: a GET probe on /me/stats lies about healthy tokens.
+        const checked = await probeFreePi(connection, effectiveProxy);
+        return { valid: checked.valid, error: checked.error };
       }
       case "blackbox": {
         const baseUrl = PROVIDERS["blackbox"]?.baseUrl?.replace(/\/chat\/completions$/, "") || "https://api.blackbox.ai/v1";

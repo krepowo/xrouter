@@ -74,6 +74,66 @@ export const ALLOW_INSECURE_TLS_FALLBACK = envBool("ALLOW_INSECURE_TLS_FALLBACK"
 // Fetch connect timeout: abort if upstream doesn't return response headers within this duration
 export const FETCH_CONNECT_TIMEOUT_MS = envMs("FETCH_CONNECT_TIMEOUT_MS", 60 * 1000);
 
+// Keep-alive socket TTL. Cap it below upstream/edge idle windows (Cloudflare, AWS Global
+// Accelerator / NVIDIA NIM) that drop idle sockets without a TCP RST. keepAliveMaxTimeout is
+// clamped to the same value so an upstream `Keep-Alive` header cannot extend it to 600s.
+// Google Frontend (*.googleapis.com) keeps HTTP/1.1 sockets open for minutes (matching
+// Antigravity Go http.DefaultTransport IdleConnTimeout = 90s), avoiding ~100-200ms cold
+// TCP+TLS handshakes between turns >4s apart; stale-socket replay still covers dead sockets.
+export const DEFAULT_KEEPALIVE_TIMEOUT_MS = 4 * 1000;
+export const GOOGLE_KEEPALIVE_TIMEOUT_MS = 90 * 1000;
+export const FRESH_RETRY_KEEPALIVE_TIMEOUT_MS = 1;
+export const FETCH_KEEPALIVE_TIMEOUT_MS = envMs("FETCH_KEEPALIVE_TIMEOUT_MS", DEFAULT_KEEPALIVE_TIMEOUT_MS);
+
+function isGoogleApisHost(targetUrl) {
+  if (!targetUrl) return false;
+  try {
+    const hostname = new URL(targetUrl).hostname.toLowerCase();
+    return hostname === "googleapis.com" || hostname.endsWith(".googleapis.com");
+  } catch {
+    return false;
+  }
+}
+
+export function resolveKeepAliveTimeouts(targetUrl = "") {
+  const defaultTimeout = isGoogleApisHost(targetUrl) ? GOOGLE_KEEPALIVE_TIMEOUT_MS : DEFAULT_KEEPALIVE_TIMEOUT_MS;
+  const timeout = envMs("FETCH_KEEPALIVE_TIMEOUT_MS", defaultTimeout);
+  return { keepAliveTimeout: timeout, keepAliveMaxTimeout: timeout };
+}
+
+// Escape hatch: FETCH_FRESH_RETRY=off disables the transport-level replay, leaving only the
+// executor's own retry path (which still forces a fresh socket). Defaults to on.
+export function isFreshSocketReplayEnabled() {
+  const raw = String(process.env.FETCH_FRESH_RETRY ?? "").trim().toLowerCase();
+  return !(raw === "off" || raw === "0" || raw === "false" || raw === "no");
+}
+
+// Dead keep-alive sockets surface as these codes/substrings; DNS, connect-refused and TLS
+// failures are excluded so a real unreachable host is never mistaken for a stale socket.
+export const STALE_SOCKET_ERROR_CODES = new Set([
+  "UND_ERR_SOCKET",
+  "ECONNRESET",
+  "EPIPE",
+  "UND_ERR_HEADERS_TIMEOUT",
+]);
+
+export const NON_STALE_SOCKET_ERROR_CODES = new Set([
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ECONNREFUSED",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_INVALID_ARG",
+]);
+
+// Deliberately excludes a bare "fetch failed": with no error code the upstream may already
+// hold the request, and replaying it would send (and bill) the same completion twice.
+export const STALE_SOCKET_ERROR_SUBSTRINGS = [
+  "other side closed",
+  "socket hang up",
+];
+
 // Gemini native TTS fetch timeout: abort if Google does not return response headers in time.
 export const GEMINI_NATIVE_TTS_FETCH_TIMEOUT_MS = envMs("GEMINI_NATIVE_TTS_FETCH_TIMEOUT_MS", 45 * 1000);
 
@@ -135,6 +195,22 @@ export const OPENCODE_TRANSPORT_CONFIG = {
   bunBin: envUrl("OPENCODE_BUN_BIN", "bun"),
   readyTimeoutMs: envMs("OPENCODE_TRANSPORT_READY_TIMEOUT_MS", 8000),
   failureBackoffMs: envMs("OPENCODE_TRANSPORT_BACKOFF_MS", 5 * 60 * 1000),
+};
+
+// Guard rails for the OAuth refresh path.
+// - noRefreshTokenCooldownMs: how long a connection with no usable refreshToken is
+//   skipped before we look at it again (it cannot ever succeed until the account is
+//   re-imported, but a short TTL keeps a fresh import from waiting a full cycle).
+// - failureCooldownMs: backoff after a refresh attempt produced nothing usable, so a
+//   dead account is not retried on every request or every scheduler tick.
+// - maxPerTick: hard cap on how many connections one background tick may refresh, so a
+//   mass-expiry event cannot turn into an unbounded refresh storm.
+// - maxCooldownEntries: bound on the cooldown map so it cannot grow without limit.
+export const REFRESH_GUARD_CONFIG = {
+  noRefreshTokenCooldownMs: envMs("REFRESH_NO_TOKEN_COOLDOWN_MS", 10 * 60 * 1000),
+  failureCooldownMs: envMs("REFRESH_FAILURE_COOLDOWN_MS", 30 * 1000),
+  maxPerTick: envMs("BG_REFRESH_MAX_PER_TICK", 25),
+  maxCooldownEntries: envMs("REFRESH_MAX_COOLDOWN_ENTRIES", 1000),
 };
 
 // Requests containing these texts will bypass provider
