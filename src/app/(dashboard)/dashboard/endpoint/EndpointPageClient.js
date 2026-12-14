@@ -28,6 +28,7 @@ import KeyShareModal from "./components/KeyShareModal";
 import StatusAlert from "./components/StatusAlert";
 import Tooltip from "./components/Tooltip";
 import SecurityWarning from "./components/SecurityWarning";
+import { API_KEY_NAME_MAX_LENGTH, API_KEY_NOTE_MAX_LENGTH } from "@/shared/constants/apiKeys.js";
 
 function formatTokensNumber(num) {
   if (!num || num <= 0) return "0";
@@ -170,6 +171,7 @@ export default function APIPageClient({ machineId }) {
   const [newKeyExpiresAt, setNewKeyExpiresAt] = useState("");
   const [editingKey, setEditingKey] = useState(null);
   const [editName, setEditName] = useState("");
+  const [editNote, setEditNote] = useState("");
   const [editLimit, setEditLimit] = useState("");
   const [editReset, setEditReset] = useState("never");
   const [editCustomReset, setEditCustomReset] = useState("");
@@ -1109,7 +1111,7 @@ const scopedModelPatterns =
   if (loading) {
     return (
       <div className="flex flex-col gap-6 max-w-full">
-        <div className="p-6 rounded-[6px] border border-border-subtle bg-surface shadow-[var(--shadow-elev)] space-y-4">
+        <div className="p-6 rounded-lg border border-border-subtle bg-surface shadow-[var(--shadow-elev)] space-y-4">
           <div className="flex items-center justify-between">
             <div className="h-5 w-40 bg-surface-2 rounded animate-pulse" />
             <div className="h-6 w-20 bg-surface-2 rounded animate-pulse" />
@@ -1117,7 +1119,7 @@ const scopedModelPatterns =
           <div className="h-10 w-full bg-surface-2 rounded animate-pulse" />
           <div className="h-4 w-3/4 bg-surface-2 rounded animate-pulse" />
         </div>
-        <div className="p-6 rounded-[6px] border border-border-subtle bg-surface shadow-[var(--shadow-elev)] space-y-4">
+        <div className="p-6 rounded-lg border border-border-subtle bg-surface shadow-[var(--shadow-elev)] space-y-4">
           <div className="h-5 w-32 bg-surface-2 rounded animate-pulse" />
           <div className="h-24 w-full bg-surface-2 rounded animate-pulse" />
         </div>
@@ -1249,10 +1251,7 @@ console.log(res.choices[0].message.content);`;
   return (
     <div className="flex flex-col gap-5 pb-16 lg:pb-8">
       {/* 1. Master Gateway Console Card */}
-      <div className="relative rounded-[6px] border border-border bg-surface p-4 sm:p-5 shadow-[var(--shadow-elev)] overflow-hidden">
-        {/* Accent top stripe */}
-        <span className="absolute top-0 inset-x-0 h-[2px] bg-brand-500" aria-hidden="true" />
-
+      <div className="rounded-xl border border-border bg-surface p-4 sm:p-5 shadow-[var(--shadow-elev)] overflow-hidden">
         {/* Header */}
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-2 flex-wrap">
@@ -1260,7 +1259,7 @@ console.log(res.choices[0].message.content);`;
             <h2 className="text-sm sm:text-base font-semibold text-text-main uppercase tracking-wider">
               Gateway Endpoint
             </h2>
-            <span className="px-2 py-0.5 rounded-[4px] bg-success/15 border border-success/30 text-success text-[10.5px] font-mono flex items-center gap-1.5">
+            <span className="px-2 py-0.5 rounded-md bg-success/15 border border-success/30 text-success text-[10.5px] font-mono flex items-center gap-1.5">
               <span className="size-1.5 rounded-full bg-success animate-pulse" />
               ONLINE · 200 OK
             </span>
@@ -1268,7 +1267,7 @@ console.log(res.choices[0].message.content);`;
 
           <div className="flex items-center gap-2 text-xs">
             <span className={cn(
-              "px-2 py-0.5 rounded-[4px] font-mono text-[10.5px] border flex items-center gap-1",
+              "px-2 py-0.5 rounded-md font-mono text-[10.5px] border flex items-center gap-1",
               requireApiKey
                 ? "bg-brand-500/10 border-brand-500/30 text-primary"
                 : "bg-warning/10 border-warning/30 text-warning"
@@ -1282,8 +1281,8 @@ console.log(res.choices[0].message.content);`;
         </div>
 
         {/* Primary URL Field with Integrated 1-Click Copy */}
-        <div className="mt-3 flex items-center gap-1.5 rounded-[6px] border border-border bg-surface-2 p-1.5 transition-all focus-within:border-brand-500">
-          <span className="px-2 py-0.5 rounded-[3px] bg-surface border border-border-subtle font-mono text-[10px] font-semibold text-primary shrink-0">
+        <div className="mt-3 flex items-center gap-1.5 rounded-lg border border-border bg-surface-2 p-1.5 transition-all focus-within:border-brand-500">
+          <span className="px-2 py-0.5 rounded-sm bg-surface border border-border-subtle font-mono text-[10px] font-semibold text-primary shrink-0">
             OpenAI
           </span>
           <input
@@ -1295,7 +1294,7 @@ console.log(res.choices[0].message.content);`;
           <button
             type="button"
             onClick={() => copy(currentEndpoint, "gateway_url")}
-            className="flex items-center gap-1 rounded-[4px] bg-surface px-2.5 py-1 text-xs font-medium text-text-main border border-border hover:border-brand-500 hover:text-primary transition-colors shrink-0 cursor-pointer shadow-xs"
+            className="flex items-center gap-1 rounded-md bg-surface px-2.5 py-1 text-xs font-medium text-text-main border border-border hover:border-brand-500 hover:text-primary transition-colors shrink-0 cursor-pointer shadow-xs"
             title="Copy Base URL"
           >
             <span className="material-symbols-outlined text-[15px] text-primary">
@@ -1306,8 +1305,8 @@ console.log(res.choices[0].message.content);`;
         </div>
 
         {/* Anthropic-Compatible Endpoint */}
-        <div className="mt-1.5 flex items-center gap-1.5 rounded-[6px] border border-border bg-surface-2 p-1.5 transition-all focus-within:border-brand-500">
-          <span className="px-2 py-0.5 rounded-[3px] bg-surface border border-border-subtle font-mono text-[10px] font-semibold text-[#d97757] shrink-0">
+        <div className="mt-1.5 flex items-center gap-1.5 rounded-lg border border-border bg-surface-2 p-1.5 transition-all focus-within:border-brand-500">
+          <span className="px-2 py-0.5 rounded-sm bg-surface border border-border-subtle font-mono text-[10px] font-semibold text-[#d97757] shrink-0">
             Claude
           </span>
           <input
@@ -1319,7 +1318,7 @@ console.log(res.choices[0].message.content);`;
           <button
             type="button"
             onClick={() => copy(currentEndpoint.replace(/\/v1$/, ""), "anthropic_url")}
-            className="flex items-center gap-1 rounded-[4px] bg-surface px-2.5 py-1 text-xs font-medium text-text-main border border-border hover:border-brand-500 hover:text-primary transition-colors shrink-0 cursor-pointer shadow-xs"
+            className="flex items-center gap-1 rounded-md bg-surface px-2.5 py-1 text-xs font-medium text-text-main border border-border hover:border-brand-500 hover:text-primary transition-colors shrink-0 cursor-pointer shadow-xs"
             title="Copy Anthropic Base URL"
           >
             <span className="material-symbols-outlined text-[15px] text-[#d97757]">
@@ -1374,7 +1373,7 @@ console.log(res.choices[0].message.content);`;
                     type="button"
                     onClick={() => setActiveSnippetTab(item.id)}
                     className={cn(
-                      "px-3 py-1 rounded-[4px] font-mono text-[11px] uppercase transition-colors border cursor-pointer",
+                      "px-3 py-1 rounded-md font-mono text-[11px] uppercase transition-colors border cursor-pointer",
                       activeSnippetTab === item.id
                         ? "bg-brand-500 text-white border-brand-500 font-semibold"
                         : "bg-surface-2 border-border text-text-muted hover:text-text-main"
@@ -1385,7 +1384,7 @@ console.log(res.choices[0].message.content);`;
                 ))}
               </div>
 
-              <pre className="p-3 rounded-[6px] border border-border-subtle bg-bg font-mono text-[11px] text-text-main overflow-x-auto custom-scrollbar whitespace-pre-wrap leading-relaxed break-all">
+              <pre className="p-3 rounded-lg border border-border-subtle bg-bg font-mono text-[11px] text-text-main overflow-x-auto custom-scrollbar whitespace-pre-wrap leading-relaxed break-all">
                 {getCodeSnippet(activeSnippetTab)}
               </pre>
             </div>
@@ -1395,7 +1394,7 @@ console.log(res.choices[0].message.content);`;
 
       {/* 2. Network Routing & Exposure Matrix */}
       {!isApiKeyUser && (
-        <div className="rounded-[6px] border border-border bg-surface p-4 sm:p-5 shadow-[var(--shadow-elev)] space-y-3.5">
+        <div className="rounded-xl border border-border bg-surface p-4 sm:p-5 shadow-[var(--shadow-elev)] space-y-3.5">
           {/* Section Header */}
           <div className="flex items-center justify-between border-b border-border-subtle pb-2.5">
             <div className="flex items-center gap-2">
@@ -1410,15 +1409,15 @@ console.log(res.choices[0].message.content);`;
           {/* Network Interfaces List */}
           <div className="space-y-2">
             {/* Route 1: Local Loopback Host */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-[6px] border border-border-subtle bg-surface-2 hover:border-border transition-colors">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-lg border border-border-subtle bg-surface-2 hover:border-border transition-colors">
               <div className="flex items-center gap-3 min-w-0">
-                <div className="size-8 rounded-[5px] border border-border bg-surface flex items-center justify-center shrink-0">
+                <div className="size-8 rounded-md border border-border bg-surface flex items-center justify-center shrink-0">
                   <span className="material-symbols-outlined text-primary text-[17px]">computer</span>
                 </div>
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
                     <span className="text-xs font-semibold text-text-main">Local Host</span>
-                    <span className="px-1.5 py-0.5 rounded-[3px] bg-success/15 border border-success/30 text-success text-[9.5px] font-mono font-medium">
+                    <span className="px-1.5 py-0.5 rounded-sm bg-success/15 border border-success/30 text-success text-[9.5px] font-mono font-medium">
                       ACTIVE
                     </span>
                   </div>
@@ -1432,7 +1431,7 @@ console.log(res.choices[0].message.content);`;
                 <button
                   type="button"
                   onClick={() => copy(currentEndpoint, "local_url")}
-                  className="flex items-center gap-1.5 px-2.5 py-1 rounded-[4px] border border-border bg-surface text-text-main text-[11px] font-medium hover:border-brand-500 hover:text-primary transition-colors cursor-pointer shadow-xs"
+                  className="flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-border bg-surface text-text-main text-[11px] font-medium hover:border-brand-500 hover:text-primary transition-colors cursor-pointer shadow-xs"
                 >
                   <span className="material-symbols-outlined text-primary text-[14px]">
                     {copied === "local_url" ? "check" : "content_copy"}
@@ -1443,16 +1442,16 @@ console.log(res.choices[0].message.content);`;
             </div>
 
             {/* Route 2: Cloudflare Tunnel */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-[6px] border border-border-subtle bg-surface-2 hover:border-border transition-colors">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-lg border border-border-subtle bg-surface-2 hover:border-border transition-colors">
               <div className="flex items-center gap-3 min-w-0">
-                <div className="size-8 rounded-[5px] border border-border bg-surface flex items-center justify-center shrink-0">
+                <div className="size-8 rounded-md border border-border bg-surface flex items-center justify-center shrink-0">
                   <span className="material-symbols-outlined text-primary text-[17px]">cloud_sync</span>
                 </div>
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
                     <span className="text-xs font-semibold text-text-main">Cloudflare Tunnel</span>
                     <span className={cn(
-                      "px-1.5 py-0.5 rounded-[3px] text-[9.5px] font-mono font-medium border",
+                      "px-1.5 py-0.5 rounded-sm text-[9.5px] font-mono font-medium border",
                       tunnelEnabled && tunnelReachable
                         ? "bg-success/15 border-success/30 text-success"
                         : tunnelEnabled
@@ -1478,7 +1477,7 @@ console.log(res.choices[0].message.content);`;
                     <button
                       type="button"
                       onClick={() => copy(`${tunnelPublicUrl || tunnelUrl}/v1`, "tunnel_url")}
-                      className="flex items-center gap-1.5 px-2.5 py-1 rounded-[4px] border border-border bg-surface text-text-main text-[11px] font-medium hover:border-brand-500 hover:text-primary transition-colors cursor-pointer shadow-xs"
+                      className="flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-border bg-surface text-text-main text-[11px] font-medium hover:border-brand-500 hover:text-primary transition-colors cursor-pointer shadow-xs"
                     >
                       <span className="material-symbols-outlined text-primary text-[14px]">
                         {copied === "tunnel_url" ? "check" : "content_copy"}
@@ -1488,7 +1487,7 @@ console.log(res.choices[0].message.content);`;
                     <button
                       type="button"
                       onClick={() => setShowDisableTunnelModal(true)}
-                      className="p-1 rounded-[4px] border border-border bg-surface text-danger hover:bg-danger/10 transition-colors cursor-pointer"
+                      className="p-1 rounded-md border border-border bg-surface text-danger hover:bg-danger/10 transition-colors cursor-pointer"
                       title="Disable Tunnel"
                     >
                       <span className="material-symbols-outlined text-[15px]">power_settings_new</span>
@@ -1516,16 +1515,16 @@ console.log(res.choices[0].message.content);`;
             </div>
 
             {/* Route 3: Tailscale Mesh */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-[6px] border border-border-subtle bg-surface-2 hover:border-border transition-colors">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-lg border border-border-subtle bg-surface-2 hover:border-border transition-colors">
               <div className="flex items-center gap-3 min-w-0">
-                <div className="size-8 rounded-[5px] border border-border bg-surface flex items-center justify-center shrink-0">
+                <div className="size-8 rounded-md border border-border bg-surface flex items-center justify-center shrink-0">
                   <span className="material-symbols-outlined text-primary text-[17px]">vpn_lock</span>
                 </div>
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
                     <span className="text-xs font-semibold text-text-main">Tailscale Mesh</span>
                     <span className={cn(
-                      "px-1.5 py-0.5 rounded-[3px] text-[9.5px] font-mono font-medium border",
+                      "px-1.5 py-0.5 rounded-sm text-[9.5px] font-mono font-medium border",
                       tsEnabled && tsReachable
                         ? "bg-success/15 border-success/30 text-success"
                         : tsEnabled
@@ -1535,7 +1534,7 @@ console.log(res.choices[0].message.content);`;
                       {tsEnabled && tsReachable ? "MESH ACTIVE" : tsEnabled ? "CONNECTING" : "OFFLINE"}
                     </span>
                     {(tsPort || tsEnabled) && (
-                      <span className="px-1.5 py-0.5 rounded-[3px] text-[9.5px] font-mono font-medium border border-border bg-surface text-text-muted">
+                      <span className="px-1.5 py-0.5 rounded-sm text-[9.5px] font-mono font-medium border border-border bg-surface text-text-muted">
                         PORT {tsPort || 3000}
                       </span>
                     )}
@@ -1555,7 +1554,7 @@ console.log(res.choices[0].message.content);`;
                         href={tsAuthUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-[4px] bg-primary text-primary-foreground text-xs font-semibold hover:opacity-90 transition-all cursor-pointer shadow-xs animate-pulse"
+                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-primary text-primary-foreground text-xs font-semibold hover:opacity-90 transition-all cursor-pointer shadow-xs animate-pulse"
                       >
                         <span className="material-symbols-outlined text-[15px]">open_in_new</span>
                         <span>{tsAuthLabel || "Open Login Page"}</span>
@@ -1563,7 +1562,7 @@ console.log(res.choices[0].message.content);`;
                       <button
                         type="button"
                         onClick={() => copy(tsAuthUrl, "ts_auth_url")}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-[4px] border border-border bg-surface text-text-muted hover:text-text-main text-[11px] cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-border bg-surface text-text-muted hover:text-text-main text-[11px] cursor-pointer"
                       >
                         <span className="material-symbols-outlined text-[13px]">{copied === "ts_auth_url" ? "check" : "content_copy"}</span>
                         <span>{copied === "ts_auth_url" ? "Copied" : "Copy URL"}</span>
@@ -1579,7 +1578,7 @@ console.log(res.choices[0].message.content);`;
                     <button
                       type="button"
                       onClick={() => copy(`${tsUrl}/v1`, "ts_url")}
-                      className="flex items-center gap-1.5 px-2.5 py-1 rounded-[4px] border border-border bg-surface text-text-main text-[11px] font-medium hover:border-brand-500 hover:text-primary transition-colors cursor-pointer shadow-xs"
+                      className="flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-border bg-surface text-text-main text-[11px] font-medium hover:border-brand-500 hover:text-primary transition-colors cursor-pointer shadow-xs"
                     >
                       <span className="material-symbols-outlined text-primary text-[14px]">
                         {copied === "ts_url" ? "check" : "content_copy"}
@@ -1589,7 +1588,7 @@ console.log(res.choices[0].message.content);`;
                     <button
                       type="button"
                       onClick={() => setShowDisableTsModal(true)}
-                      className="p-1 rounded-[4px] border border-border bg-surface text-danger hover:bg-danger/10 transition-colors cursor-pointer"
+                      className="p-1 rounded-md border border-border bg-surface text-danger hover:bg-danger/10 transition-colors cursor-pointer"
                       title="Disable Tailscale"
                     >
                       <span className="material-symbols-outlined text-[15px]">power_settings_new</span>
@@ -1663,7 +1662,7 @@ console.log(res.choices[0].message.content);`;
                 placeholder="Filter keys..."
                 value={keySearch}
                 onChange={(e) => setKeySearch(e.target.value)}
-                className="w-36 sm:w-48 pl-8 pr-3 py-1 bg-surface-2 border border-border rounded-[6px] text-xs text-text-main placeholder:text-text-muted focus:outline-none focus:border-brand-500"
+                className="w-36 sm:w-48 pl-8 pr-3 py-1 bg-surface-2 border border-border rounded-lg text-xs text-text-main placeholder:text-text-muted focus:outline-none focus:border-brand-500"
               />
             </div>
 
@@ -1685,7 +1684,7 @@ console.log(res.choices[0].message.content);`;
         </div>
 
         {filteredKeys.length === 0 ? (
-          <div className="text-center py-10 rounded-[6px] border border-dashed border-border bg-surface p-6">
+          <div className="text-center py-10 rounded-lg border border-dashed border-border bg-surface p-6">
             <span className="material-symbols-outlined text-3xl text-text-muted opacity-40 mb-2 block">
               vpn_key
             </span>
@@ -1707,7 +1706,7 @@ console.log(res.choices[0].message.content);`;
                 <div
                   key={key.id}
                   className={cn(
-                    "group relative flex flex-col justify-between p-3.5 rounded-[6px] border bg-surface transition-all duration-150 shadow-[var(--shadow-elev)]",
+                    "group relative flex flex-col justify-between p-3.5 rounded-lg border bg-surface transition-all duration-150 shadow-[var(--shadow-elev)]",
                     isKeyDisabled
                       ? "opacity-60 border-border bg-surface-2"
                       : "border-border hover:border-brand-500/50 hover:bg-surface-2"
@@ -1757,6 +1756,7 @@ console.log(res.choices[0].message.content);`;
                         onClick={() => {
                           setEditingKey(key);
                           setEditName(key.name || "");
+                          setEditNote(key.note || "");
                           const lim = key.tokenLimit ? String(key.tokenLimit) : "";
                           setEditLimit(lim);
                           const resVal = key.resetInterval || "never";
@@ -1821,9 +1821,12 @@ console.log(res.choices[0].message.content);`;
                       </button>
                     </div>
                   </div>
+                  {key.note && (
+                    <p className="mt-1 truncate text-xs text-text-muted" title={key.note}>{key.note}</p>
+                  )}
 
                   {/* Middle row: Monospace key credential bar */}
-                  <div className="my-2 flex items-center justify-between gap-2 p-1.5 rounded-[4px] border border-border-subtle bg-surface-2 font-mono text-[11px]">
+                  <div className="my-2 flex items-center justify-between gap-2 p-1.5 rounded-md border border-border-subtle bg-surface-2 font-mono text-[11px]">
                     <span className="text-text-main truncate select-all">
                       {visibleKeys.has(key.id) ? key.key : maskKey(key.key)}
                     </span>
@@ -1924,7 +1927,7 @@ console.log(res.choices[0].message.content);`;
                   {/* Bottom row: Telemetry & Policy chips */}
                   <div className="flex flex-wrap items-center gap-1 text-[10.5px]">
                     <span className={cn(
-                      "px-1.5 py-0.5 rounded-[3px] font-mono",
+                      "px-1.5 py-0.5 rounded-sm font-mono",
                       isQuotaExceeded
                         ? "bg-danger-bg text-danger font-semibold border border-danger/30"
                         : "bg-brand-500/10 text-primary border border-brand-500/20"
@@ -1933,7 +1936,7 @@ console.log(res.choices[0].message.content);`;
                     </span>
 
                     {key.tokenLimit > 0 && key.resetInterval && key.resetInterval !== "never" && (
-                      <span className="px-1.5 py-0.5 rounded-[3px] bg-surface-2 border border-border-subtle text-text-muted font-mono">
+                      <span className="px-1.5 py-0.5 rounded-sm bg-surface-2 border border-border-subtle text-text-muted font-mono">
                         Reset: every {key.resetInterval}
                       </span>
                     )}
@@ -1942,24 +1945,24 @@ console.log(res.choices[0].message.content);`;
                       <ResetCountdown resetInterval={key.resetInterval} lastResetAt={key.lastResetAt} />
                     )}
 
-                    <span className="px-1.5 py-0.5 rounded-[3px] bg-info-bg text-info border border-info-border font-mono">
+                    <span className="px-1.5 py-0.5 rounded-sm bg-info-bg text-info border border-info-border font-mono">
                       Models: {key.allowedModels && key.allowedModels !== "*" ? key.allowedModels : "All"}
                     </span>
 
                     {(key.rpmLimit > 0 || key.tpmLimit > 0) && (
-                      <span className="px-1.5 py-0.5 rounded-[3px] bg-info-bg text-info border border-info-border font-mono">
+                      <span className="px-1.5 py-0.5 rounded-sm bg-info-bg text-info border border-info-border font-mono">
                         {key.rpmLimit > 0 ? `${key.rpmLimit} RPM` : ""}{key.rpmLimit > 0 && key.tpmLimit > 0 ? " · " : ""}{key.tpmLimit > 0 ? `${formatTokensNumber(key.tpmLimit)} TPM` : ""}
                       </span>
                     )}
 
                     {key.ipWhitelist && (
-                      <span className="px-1.5 py-0.5 rounded-[3px] bg-success-bg text-success border border-success-border font-mono">
+                      <span className="px-1.5 py-0.5 rounded-sm bg-success-bg text-success border border-success-border font-mono">
                         IP Guard
                       </span>
                     )}
 
                     {isKeyDisabled && (
-                      <span className="px-1.5 py-0.5 rounded-[3px] bg-warning-bg text-warning border border-warning-border font-medium">
+                      <span className="px-1.5 py-0.5 rounded-sm bg-warning-bg text-warning border border-warning-border font-medium">
                         Disabled
                       </span>
                     )}
@@ -2156,7 +2159,21 @@ console.log(res.choices[0].message.content);`;
             value={editName}
             onChange={(e) => setEditName(e.target.value)}
             placeholder="Production Key"
+            maxLength={API_KEY_NAME_MAX_LENGTH}
           />
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="key-note" className="text-xs font-medium text-text-muted">Note</label>
+            <textarea
+              id="key-note"
+              rows={3}
+              value={editNote}
+              onChange={(e) => setEditNote(e.target.value)}
+              placeholder="What is this key used for?"
+              maxLength={API_KEY_NOTE_MAX_LENGTH}
+              className="field-control w-full resize-y px-3 py-2 text-[13px]"
+            />
+            <p className="text-xs text-text-subtle">{editNote.length}/{API_KEY_NOTE_MAX_LENGTH}</p>
+          </div>
           <Input
             label="Token Limit (0 for unlimited)"
             type="number"
@@ -2274,6 +2291,7 @@ console.log(res.choices[0].message.content);`;
                 }
                 handleUpdateKeyQuota(editingKey.id, {
                   name: editName.trim() || editingKey.name,
+                  note: editNote.trim(),
                   tokenLimit: limitNum,
                   resetInterval: finalReset,
                   allowedModels: editAllowedModels.trim() || "*",
@@ -2460,7 +2478,7 @@ console.log(res.choices[0].message.content);`;
 
           {/* Auth Required Banner / Action */}
           {tsAuthUrl && (
-            <div className="flex flex-col gap-3 p-3.5 rounded-[6px] border border-brand-500/40 bg-brand-500/10">
+            <div className="flex flex-col gap-3 p-3.5 rounded-lg border border-brand-500/40 bg-brand-500/10">
               <div className="flex items-center gap-2 text-sm font-semibold text-text-main">
                 <span className="material-symbols-outlined text-primary text-[18px]">key</span>
                 Tailscale Authentication Required
@@ -2473,7 +2491,7 @@ console.log(res.choices[0].message.content);`;
                   href={tsAuthUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-[5px] bg-primary text-primary-foreground text-xs font-semibold hover:opacity-90 transition-all text-center shadow-xs"
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-md bg-primary text-primary-foreground text-xs font-semibold hover:opacity-90 transition-all text-center shadow-xs"
                 >
                   <span className="material-symbols-outlined text-[16px]">open_in_new</span>
                   <span>{tsAuthLabel || "Open Login Page"}</span>
@@ -2548,7 +2566,7 @@ console.log(res.choices[0].message.content);`;
  size="sm"
  className="w-full sm:w-auto"
  />
-    <pre className="bg-surface-2 border border-border/50 rounded-[6px] p-4 text-xs text-text-main font-mono overflow-x-auto max-h-64 whitespace-pre-wrap break-all">
+    <pre className="bg-surface-2 border border-border/50 rounded-lg p-4 text-xs text-text-main font-mono overflow-x-auto max-h-64 whitespace-pre-wrap break-all">
       {showSnippetModal && generateSnippet(snippetLang, showSnippetModal.key, typeof window !== "undefined" ? window.location.origin : "")}
     </pre>
     <Button

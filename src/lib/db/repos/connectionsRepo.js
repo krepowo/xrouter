@@ -1,7 +1,7 @@
 import { v4 as uuidv4 } from "uuid";
 import { getAdapter } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
-import { sealCredential, unsealCredential } from "../../vault/credentialVault.js";
+import { tryUnsealCredential, UNSEAL_ERROR_MSG } from "../../vault/credentialVault.js";
 
 const OPTIONAL_FIELDS = [
   "displayName", "email", "globalPriority", "defaultModel",
@@ -33,13 +33,122 @@ function resetHealthStateOnActivation(existing, patch) {
   return normalized;
 }
 
+const CREDENTIAL_FIELDS = ["apiKey", "accessToken", "refreshToken"];
+const SEALED_RAW_KEY = Symbol("sealedCredentials");
+
+function attachSealedRaw(target, sealedRaw) {
+  if (!sealedRaw || Object.keys(sealedRaw).length === 0) return target;
+  Object.defineProperty(target, SEALED_RAW_KEY, {
+    value: sealedRaw,
+    enumerable: false,
+    configurable: true,
+    writable: true,
+  });
+  return target;
+}
+
+function carrySealedRaw(target, source, patch = null) {
+  const srcRaw = source?.[SEALED_RAW_KEY];
+  if (!srcRaw || typeof srcRaw !== "object") return target;
+  const nextRaw = {};
+  for (const field of CREDENTIAL_FIELDS) {
+    if (patch && Object.hasOwn(patch, field) && patch[field] !== undefined) continue;
+    if (srcRaw[field]) nextRaw[field] = srcRaw[field];
+  }
+  return attachSealedRaw(target, nextRaw);
+}
+
+const quarantinedIds = new Set();
+const pendingSummaryIds = new Set();
+let summaryTimer = null;
+
+function scheduleQuarantineSummaryLog(id) {
+  pendingSummaryIds.add(id);
+  if (summaryTimer) return;
+  summaryTimer = setTimeout(() => {
+    const count = pendingSummaryIds.size;
+    pendingSummaryIds.clear();
+    summaryTimer = null;
+    if (count > 0) {
+      console.warn(
+        `[CredentialVault] ${count} connection(s) could not be decrypted (machine ID mismatch) and were marked needs_reauth.`
+      );
+    }
+  }, 50);
+  if (typeof summaryTimer.unref === "function") summaryTimer.unref();
+}
+
+function quarantineConnectionInDb(id, extra) {
+  if (!id || quarantinedIds.has(id)) return;
+  quarantinedIds.add(id);
+  scheduleQuarantineSummaryLog(id);
+
+  const nextData = {
+    ...extra,
+    needsReauth: true,
+    testStatus: "needs_reauth",
+    lastError: UNSEAL_ERROR_MSG,
+  };
+  Promise.resolve()
+    .then(async () => {
+      const db = await getAdapter();
+      db.run(
+        `UPDATE providerConnections SET isActive = 0, data = ?, updatedAt = ? WHERE id = ?`,
+        [stringifyJson(nextData), new Date().toISOString(), id]
+      );
+      invalidateConnectionSnapshot();
+    })
+    .catch(() => {});
+}
+
+function toPlaintextCredential(value) {
+  if (typeof value !== "string" || !value.startsWith("enc:v1:")) return value;
+  const res = tryUnsealCredential(value, { silent: true });
+  return res.ok ? res.value : value;
+}
+
+// Lazy unseal is only used for legacy enc:v1:... rows that could not be migrated
+// (e.g. foreign ciphertext); plaintext values live directly on conn.
+function defineLazyCredentialField(conn, extra, sealedRaw, field) {
+  if (!extra[field] || typeof extra[field] !== "string" || !extra[field].startsWith("enc:v1:")) {
+    return;
+  }
+  sealedRaw[field] = extra[field];
+  let unsealedValue;
+  Object.defineProperty(conn, field, {
+    get() {
+      if (unsealedValue === undefined) {
+        if (conn.needsReauth === true || conn.testStatus === "needs_reauth") {
+          unsealedValue = null;
+          return unsealedValue;
+        }
+        const result = tryUnsealCredential(extra[field], { silent: true });
+        if (result.needsReauth) {
+          conn.needsReauth = true;
+          conn.testStatus = "needs_reauth";
+          conn.isActive = false;
+          conn.lastError = UNSEAL_ERROR_MSG;
+          quarantineConnectionInDb(conn.id, extra);
+          unsealedValue = null;
+        } else {
+          unsealedValue = result.value;
+        }
+      }
+      return unsealedValue;
+    },
+    set(v) {
+      unsealedValue = v;
+      extra[field] = v;
+      delete sealedRaw[field];
+    },
+    enumerable: true,
+    configurable: true,
+  });
+}
+
 function rowToConn(row) {
   if (!row) return null;
   const extra = parseJson(row.data, {});
-
-  let unsealedApiKey;
-  let unsealedAccessToken;
-  let unsealedRefreshToken;
 
   const conn = {
     ...extra,
@@ -55,51 +164,30 @@ function rowToConn(row) {
   };
 
   // Lazy unseal credentials on demand to prevent CPU stalls when loading thousands of rows
-  if (extra.apiKey && typeof extra.apiKey === "string" && extra.apiKey.startsWith("enc:v1:")) {
-    Object.defineProperty(conn, "apiKey", {
-      get() {
-        if (unsealedApiKey === undefined) unsealedApiKey = unsealCredential(extra.apiKey);
-        return unsealedApiKey;
-      },
-      set(v) { unsealedApiKey = v; extra.apiKey = v; },
-      enumerable: true,
-      configurable: true,
-    });
+  const sealedRaw = {};
+  for (const field of CREDENTIAL_FIELDS) {
+    defineLazyCredentialField(conn, extra, sealedRaw, field);
   }
-  if (extra.accessToken && typeof extra.accessToken === "string" && extra.accessToken.startsWith("enc:v1:")) {
-    Object.defineProperty(conn, "accessToken", {
-      get() {
-        if (unsealedAccessToken === undefined) unsealedAccessToken = unsealCredential(extra.accessToken);
-        return unsealedAccessToken;
-      },
-      set(v) { unsealedAccessToken = v; extra.accessToken = v; },
-      enumerable: true,
-      configurable: true,
-    });
-  }
-  if (extra.refreshToken && typeof extra.refreshToken === "string" && extra.refreshToken.startsWith("enc:v1:")) {
-    Object.defineProperty(conn, "refreshToken", {
-      get() {
-        if (unsealedRefreshToken === undefined) unsealedRefreshToken = unsealCredential(extra.refreshToken);
-        return unsealedRefreshToken;
-      },
-      set(v) { unsealedRefreshToken = v; extra.refreshToken = v; },
-      enumerable: true,
-      configurable: true,
-    });
-  }
+  attachSealedRaw(conn, sealedRaw);
 
   return conn;
 }
 
 function connToRow(c) {
   const { id, provider, authType, name, email, priority, isActive, createdAt, updatedAt, ...rest } = c;
+  const sealedRaw = c?.[SEALED_RAW_KEY];
 
-  // Seal sensitive credential fields before writing to SQLite database
+  // Store credential fields in plaintext (matching 9router decolua).
+  // Unseal any legacy enc:v1: token if it can be decoded locally, and preserve
+  // unreadable raw ciphertext when a quarantined row's metadata is updated.
   const toStore = { ...rest };
-  if (toStore.apiKey) toStore.apiKey = sealCredential(toStore.apiKey);
-  if (toStore.accessToken) toStore.accessToken = sealCredential(toStore.accessToken);
-  if (toStore.refreshToken) toStore.refreshToken = sealCredential(toStore.refreshToken);
+  for (const field of CREDENTIAL_FIELDS) {
+    if (toStore[field] != null) {
+      toStore[field] = toPlaintextCredential(toStore[field]);
+    } else if (sealedRaw?.[field]) {
+      toStore[field] = toPlaintextCredential(sealedRaw[field]);
+    }
+  }
 
   return {
     id,
@@ -139,22 +227,30 @@ function deriveConnectionName(data, fallbackName) {
   return fallbackName;
 }
 
-// Memory snapshot cache for active connections to eliminate N+1 SQL queries during high-concurrency routing
-let connectionSnapshotCache = null;
-let connectionSnapshotTime = 0;
+// Shared cross-realm memory snapshot cache for active connections to eliminate N+1 SQL queries
+const SNAPSHOT_STATE_KEY = "__xrouterConnectionSnapshotState";
+const snapshotState =
+  globalThis[SNAPSHOT_STATE_KEY] && typeof globalThis[SNAPSHOT_STATE_KEY] === "object"
+    ? globalThis[SNAPSHOT_STATE_KEY]
+    : (globalThis[SNAPSHOT_STATE_KEY] = { cache: null, adapter: null, time: 0 });
 const SNAPSHOT_TTL_MS = 5000; // 5-second memory snapshot
 
 export function invalidateConnectionSnapshot() {
-  connectionSnapshotCache = null;
-  connectionSnapshotTime = 0;
+  snapshotState.cache = null;
+  snapshotState.adapter = null;
+  snapshotState.time = 0;
 }
 
 export async function getRouteSnapshot() {
-  const now = Date.now();
-  if (connectionSnapshotCache && now - connectionSnapshotTime < SNAPSHOT_TTL_MS) {
-    return connectionSnapshotCache;
-  }
   const db = await getAdapter();
+  const now = Date.now();
+  if (
+    snapshotState.cache &&
+    snapshotState.adapter === db &&
+    now - snapshotState.time < SNAPSHOT_TTL_MS
+  ) {
+    return snapshotState.cache;
+  }
   const rows = db.all(`SELECT * FROM providerConnections WHERE isActive = 1`);
   const list = rows.map(rowToConn);
   list.sort((a, b) => (a.priority || 999) - (b.priority || 999));
@@ -166,9 +262,10 @@ export async function getRouteSnapshot() {
     byProvider.get(conn.provider).push(conn);
   }
 
-  connectionSnapshotCache = { list, byProvider };
-  connectionSnapshotTime = now;
-  return connectionSnapshotCache;
+  snapshotState.cache = { list, byProvider };
+  snapshotState.adapter = db;
+  snapshotState.time = now;
+  return snapshotState.cache;
 }
 
 export async function getProviderConnections(filter = {}) {
@@ -314,7 +411,7 @@ export async function createProviderConnection(data) {
         throw err;
       }
       const normalized = resetHealthStateOnActivation(existing, data);
-      const merged = { ...existing, ...normalized, updatedAt: now };
+      const merged = carrySealedRaw({ ...existing, ...normalized, updatedAt: now }, existing, data);
       upsert(db, merged);
       result = merged;
       return;
@@ -424,7 +521,11 @@ export async function bulkCreateProviderConnections(provider, keys = []) {
             apiKey,
             providerSpecificData: withBaseUrl(entry.providerSpecificData || existing.providerSpecificData),
           });
-          const merged = { ...existing, ...normalized, updatedAt: now };
+          const merged = carrySealedRaw(
+            { ...existing, ...normalized, updatedAt: now },
+            existing,
+            { apiKey }
+          );
           upsert(db, merged);
           existingByName.set(name, merged);
           created.push(merged.id);
@@ -467,7 +568,7 @@ export async function updateProviderConnection(id, data) {
     if (!row) { result = null; return; }
     const existing = rowToConn(row);
     const normalized = resetHealthStateOnActivation(existing, data);
-    const merged = { ...existing, ...normalized, updatedAt: new Date().toISOString() };
+    const merged = carrySealedRaw({ ...existing, ...normalized, updatedAt: new Date().toISOString() }, existing, data);
     upsert(db, merged);
     if (data.priority !== undefined) reorderInTx(db, existing.provider);
     result = merged;
@@ -512,7 +613,8 @@ export async function pruneDeadProviderConnections(options = {}) {
     const status = c.errorCode;
     const err = String(c.lastError || "").toLowerCase();
     const isFatalAuth = (status === 401 || status === 403);
-    const isExhausted = status === 402 ||
+    const isExhausted = !(c.provider === "freepi" && !isUnavailable && !isFatalAuth) && (
+      status === 402 ||
       err.includes("quota") ||
       err.includes("insufficient") ||
       err.includes("exhausted") ||
@@ -520,7 +622,8 @@ export async function pruneDeadProviderConnections(options = {}) {
       err.includes("invalid token") ||
       err.includes("token revoked") ||
       err.includes("account suspended") ||
-      err.includes("balance is insufficient");
+      err.includes("balance is insufficient")
+    );
 
     if (isUnavailable || isFatalAuth || isExhausted) {
       deadIds.push(c.id);
@@ -559,6 +662,7 @@ export async function cleanupProviderConnections() {
       const conn = rowToConn(row);
       let dirty = false;
       for (const f of fieldsToCheck) {
+        if (conn[SEALED_RAW_KEY]?.[f]) continue;
         if (conn[f] === null || conn[f] === undefined) {
           if (f in conn) { delete conn[f]; cleaned++; dirty = true; }
         }

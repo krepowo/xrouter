@@ -8,7 +8,7 @@ import {
   requestDeviceCode,
   pollForToken
 } from "@/lib/oauth/providers";
-import { createProviderConnection } from "@/models";
+import { createProviderConnection, getProviderConnectionById, updateProviderConnection } from "@/models";
 import { readDesktopPassToken } from "open-sse/shared/mimoAccount.js";
 import {
   startCodexProxy,
@@ -49,6 +49,11 @@ import {
   getAwsQuickSessionResult,
   clearAwsQuickSession,
   pasteAwsQuickUrl,
+  startJetbrainsProxy,
+  stopJetbrainsProxy,
+  registerJetbrainsSession,
+  getJetbrainsSessionStatus,
+  clearJetbrainsSession,
 } from "@/lib/oauth/utils/server";
 import { detectIdeInstalled } from "@/lib/oauth/utils/ideDetect";
 import { ZED_HOSTED_CONFIG } from "@/lib/oauth/constants/oauth";
@@ -90,6 +95,28 @@ async function completeXaiManualCode(code, state) {
     stopXaiProxy();
     throw err;
   }
+}
+
+// Reconnect: write the fresh tokens onto an existing connection instead of creating one,
+// so its id, name, priority, isActive and settings (proxy, etc.) survive a re-login.
+async function saveOAuthConnection(provider, data, reconnectConnectionId) {
+  if (!reconnectConnectionId) return createProviderConnection(data);
+  const existing = await getProviderConnectionById(String(reconnectConnectionId));
+  if (!existing || existing.provider !== provider) {
+    const err = new Error("Connection to reconnect not found for this provider");
+    err.code = "RECONNECT_NOT_FOUND";
+    throw err;
+  }
+  const { name, priority, isActive, providerSpecificData, expiresAt, ...tokenFields } = data;
+  // Drop empty values so a provider that omits e.g. email doesn't blank the stored one.
+  const fresh = Object.fromEntries(Object.entries(tokenFields).filter(([, v]) => v != null));
+  return updateProviderConnection(existing.id, {
+    ...fresh,
+    expiresAt,
+    ...(providerSpecificData
+      ? { providerSpecificData: { ...(existing.providerSpecificData || {}), ...providerSpecificData } }
+      : {}),
+  });
 }
 
 /**
@@ -167,17 +194,22 @@ export async function GET(request, { params }) {
         });
       }
 
-      const redirectUri = searchParams.get("redirect_uri") || (() => {
-        const configuredBase = process.env.PUBLIC_BASE_URL || process.env.BASE_URL || process.env.NEXT_PUBLIC_BASE_URL;
-        if (configuredBase && !configuredBase.includes("localhost") && !configuredBase.includes("127.0.0.1")) {
-          return `${configuredBase.replace(/\/$/, "")}/callback`;
-        }
-        const host = request.headers.get("x-forwarded-host") || request.headers.get("host") || "";
-        const proto = request.headers.get("x-forwarded-proto") || (host.includes("localhost") ? "http" : request.url.split(":")[0]);
-        const isLocal = host.includes("localhost") || host.includes("127.0.0.1") || host.includes("[::1]");
-        if (!isLocal && host) return `${proto}://${host}/callback`;
-        return `${new URL(request.url).origin}/callback`;
-      })();
+      let redirectUri = searchParams.get("redirect_uri");
+      if (provider === "jetbrains" && (!redirectUri || !redirectUri.includes("localhost:62345"))) {
+        redirectUri = "http://localhost:62345";
+      } else if (!redirectUri) {
+        redirectUri = (() => {
+          const configuredBase = process.env.PUBLIC_BASE_URL || process.env.BASE_URL || process.env.NEXT_PUBLIC_BASE_URL;
+          if (configuredBase && !configuredBase.includes("localhost") && !configuredBase.includes("127.0.0.1")) {
+            return `${configuredBase.replace(/\/$/, "")}/callback`;
+          }
+          const host = request.headers.get("x-forwarded-host") || request.headers.get("host") || "";
+          const proto = request.headers.get("x-forwarded-proto") || (host.includes("localhost") ? "http" : request.url.split(":")[0]);
+          const isLocal = host.includes("localhost") || host.includes("127.0.0.1") || host.includes("[::1]");
+          if (!isLocal && host) return `${proto}://${host}/callback`;
+          return `${new URL(request.url).origin}/callback`;
+        })();
+      }
       // Collect provider-specific meta params (e.g. gitlab passes baseUrl, clientId, clientSecret)
       const reservedParams = new Set(["redirect_uri"]);
       const meta = {};
@@ -222,6 +254,18 @@ export async function GET(request, { params }) {
         const result = await startAwsQuickProxy();
         return NextResponse.json(result);
       }
+      if (provider === "jetbrains") {
+        const appPort = searchParams.get("app_port") || 62345;
+        const state = searchParams.get("state");
+        const codeVerifier = searchParams.get("code_verifier");
+        const redirectUri = searchParams.get("redirect_uri");
+        const result = await startJetbrainsProxy(Number(appPort));
+        let serverSide = false;
+        if (result.success && state && codeVerifier && redirectUri) {
+          serverSide = registerJetbrainsSession({ state, codeVerifier, redirectUri });
+        }
+        return NextResponse.json({ ...result, serverSide });
+      }
       if (!["codex", "xai"].includes(provider)) {
         return NextResponse.json({ error: "Proxy only supported for codex/xai/trae/windsurf/zed/xiaomi-mimo/aws-quick" }, { status: 400 });
       }
@@ -257,7 +301,8 @@ export async function GET(request, { params }) {
       else if (provider === "codex") session = getCodexSessionStatus(state);
       else if (provider === "xiaomi-mimo") session = getXiaomiMimoSessionStatus(state);
       else if (provider === "aws-quick") session = getAwsQuickSessionStatus(state);
-      else return NextResponse.json({ error: "Poll only supported for codex/xai/trae/windsurf/zed/xiaomi-mimo/aws-quick" }, { status: 400 });
+      else if (provider === "jetbrains") session = getJetbrainsSessionStatus(state);
+      else return NextResponse.json({ error: "Poll only supported for codex/xai/trae/windsurf/zed/xiaomi-mimo/aws-quick/jetbrains" }, { status: 400 });
       if (!session) return NextResponse.json({ status: "unknown" });
       if (session.status === "done" || session.status === "error") {
         const payload = { ...session };
@@ -285,6 +330,7 @@ export async function GET(request, { params }) {
         else if (provider === "windsurf") clearWindsurfSession(state);
         else if (provider === "zed") clearZedSession(state);
         else if (provider === "xai") clearXaiSession(state);
+        else if (provider === "jetbrains") clearJetbrainsSession(state);
         else clearCodexSession(state);
         return NextResponse.json(payload);
       }
@@ -299,7 +345,8 @@ export async function GET(request, { params }) {
       else if (provider === "codex") stopCodexProxy();
       else if (provider === "xiaomi-mimo") stopXiaomiMimoProxy();
       else if (provider === "aws-quick") stopAwsQuickProxy();
-      else return NextResponse.json({ error: "Proxy only supported for codex/xai/trae/windsurf/zed/xiaomi-mimo/aws-quick" }, { status: 400 });
+      else if (provider === "jetbrains") stopJetbrainsProxy();
+      else return NextResponse.json({ error: "Proxy only supported for codex/xai/trae/windsurf/zed/xiaomi-mimo/aws-quick/jetbrains" }, { status: 400 });
       return NextResponse.json({ success: true });
     }
 
@@ -349,6 +396,8 @@ export async function GET(request, { params }) {
         "zcode",
         "nous",
         "freepi",
+        "opencode-go",
+        "opencode-zen",
       ];
       let deviceData;
       if (noPkceDeviceProviders.includes(provider)) {
@@ -431,7 +480,7 @@ export async function POST(request, { params }) {
     }
 
     if (action === "exchange") {
-      const { code, redirectUri, codeVerifier, state, meta, systemId } = body;
+      const { code, redirectUri, codeVerifier, state, meta, systemId, reconnectConnectionId } = body;
 
       // Xiaomi MiMo: no token exchange needed — the callback already decrypted the sk.
       // Just read the session result and create the connection.
@@ -635,7 +684,7 @@ export async function POST(request, { params }) {
       });
 
       // Save to database
-      const connection = await createProviderConnection({
+      const connection = await saveOAuthConnection(provider, {
         provider,
         authType: "oauth",
         ...tokenData,
@@ -643,7 +692,7 @@ export async function POST(request, { params }) {
           ? new Date(Date.now() + tokenData.expiresIn * 1000).toISOString() 
           : null,
         testStatus: "active",
-      });
+      }, reconnectConnectionId);
 
       return NextResponse.json({ 
         success: true, 
@@ -657,7 +706,7 @@ export async function POST(request, { params }) {
     }
 
     if (action === "poll") {
-      const { deviceCode, codeVerifier, extraData } = body;
+      const { deviceCode, codeVerifier, extraData, reconnectConnectionId } = body;
 
       if (!deviceCode) {
         return NextResponse.json({ error: "Missing device code" }, { status: 400 });
@@ -671,7 +720,7 @@ export async function POST(request, { params }) {
       // no longer be exchanged" AFTER a successful browser login — the OAuth
       // device code is single-use, so the failed attempt burned it. They now
       // fall through to the PKCE branch below, which forwards codeVerifier.
-      const noPkceProviders = ["github", "kimi", "kimi-coding", "kilocode", "codebuddy-cn", "codebuddy-intl", "glm", "zcode", "grok-cli", "muse", "nous", "freepi"];
+      const noPkceProviders = ["github", "kimi", "kimi-coding", "kilocode", "codebuddy-cn", "codebuddy-intl", "glm", "zcode", "grok-cli", "muse", "nous", "freepi", "opencode-go", "opencode-zen"];
       let result;
       if (noPkceProviders.includes(provider)) {
         // kimi needs extraData._kimiDeviceId for stable X-Msh-Device-Id (CLIProxyAPI parity)
@@ -700,7 +749,7 @@ export async function POST(request, { params }) {
       if (result.success) {
         // Save to database (legacy kimi-coding OAuth → dual-auth kimi)
         const providerId = provider === "kimi-coding" ? "kimi" : provider;
-        const connection = await createProviderConnection({
+        const connection = await saveOAuthConnection(providerId, {
           provider: providerId,
           authType: "oauth",
           ...result.tokens,
@@ -708,7 +757,7 @@ export async function POST(request, { params }) {
             ? new Date(Date.now() + result.tokens.expiresIn * 1000).toISOString() 
             : null,
           testStatus: "active",
-        });
+        }, reconnectConnectionId);
 
         return NextResponse.json({ 
           success: true, 
@@ -747,6 +796,6 @@ export async function POST(request, { params }) {
     return NextResponse.json({ error: "Unknown action" }, { status: 400 });
   } catch (error) {
     console.log("OAuth POST error:", error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: error.message }, { status: error.code === "RECONNECT_NOT_FOUND" ? 404 : 500 });
   }
 }

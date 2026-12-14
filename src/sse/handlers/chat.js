@@ -21,13 +21,14 @@ import { getTransform as getPxpipeTransform } from "@/lib/pxpipe/loader.js";
 import { appendPxpipeEvent } from "@/lib/pxpipe/events.js";
 import { errorResponse, unavailableResponse } from "open-sse/utils/error.js";
 import { checkSemanticCache } from "open-sse/rtk/semanticCache.js";
+import { classifyClaudeError } from "open-sse/utils/claudeCloaking.js";
 import { upstreamResponseHeaders } from "open-sse/utils/upstreamHeaders.js";
 import { handleComboChat, handleFusionChat, detectRequiredCapabilities } from "open-sse/services/combo.js";
 import { augmentModelsWithCapacityAdapter, withCapacityAdapterStripping, getActiveAdapterStrategy } from "open-sse/services/capacityAdapter.js";
 import { handleBypassRequest } from "open-sse/utils/bypassHandler.js";
 import { HTTP_STATUS } from "open-sse/config/runtimeConfig.js";
 import { detectFormatByEndpoint } from "open-sse/translator/formats.js";
-import { deriveConversationKey, clearAffinity } from "../services/conversationAffinity.js";
+import { deriveConversationKey, clearAffinity, setAffinityConnection } from "../services/conversationAffinity.js";
 import { recordCircuitSuccess } from "../services/circuitBreaker.js";
 import * as log from "../utils/logger.js";
 import { updateProviderCredentials, checkAndRefreshToken } from "../services/tokenRefresh.js";
@@ -42,7 +43,7 @@ import { resolveTokenmaxxingOrder } from "../services/tokenmaxxing.js";
  * Supports: OpenAI, Claude, Gemini, OpenAI Responses API formats
  * Format detection and translation handled by translator
  */
-export async function handleChat(request, clientRawRequest = null) {
+export async function handleChat(request, clientRawRequest = null, options = {}) {
   let body;
   try {
     body = await parseJsonBody(request);
@@ -97,9 +98,11 @@ export async function handleChat(request, clientRawRequest = null) {
     return errorResponse(HTTP_STATUS.BAD_REQUEST, "Missing model");
   }
 
-  // Enforce API key if provided or if required by settings
+  // Enforce API key if provided or if required by settings. The dashboard chat
+  // console is signed in with a session and never holds a key: treating it as a
+  // remote client would force the administrator to mint one just to try a model.
   const settings = await getSettings();
-  if (settings.requireApiKey && !apiKey) {
+  if (settings.requireApiKey && !apiKey && !options.dashboardSession) {
     if (shouldLogAuthFailure("chat", getClientIp(request), null)) {
       log.warn("AUTH", "Missing API key (requireApiKey=true)");
     }
@@ -205,6 +208,33 @@ export async function handleChat(request, clientRawRequest = null) {
     } catch { /* studio lookup is best-effort; fall through to the raw name */ }
   }
   const comboModels = await getComboModels(comboEntryName);
+
+  // Gateway Guardrails (inbound): scan the prompt before it leaves the gateway.
+  // A secret hit is a hard gate; other matches follow the policy action.
+  try {
+    const { applyInboundGuardrails, buildOutboundPlan } = await import("@/lib/guardrails/hook.js");
+    let guardIp = "";
+    try { guardIp = getClientIp(request) || ""; } catch { guardIp = ""; }
+    const guardResult = await applyInboundGuardrails(body, {
+      apiKey,
+      model: modelStr,
+      combo: comboModels ? comboEntryName : "",
+      ip: guardIp,
+      actor: apiKey ? apiKey.slice(0, 8) : null,
+      userAgent,
+      path: "/v1/chat/completions",
+      guardrailsEnabled: settings?.guardrailsEnabled,
+    });
+    if (guardResult?.blocked) {
+      log.warn("GUARDRAIL", `Blocked request on ${guardResult.policy?.id}: ${JSON.stringify(guardResult.findings)}`);
+      return errorResponse(guardResult.status || 451, guardResult.reason || "Blocked by gateway guardrail policy");
+    }
+    if (guardResult?.policy) {
+      const outboundPlan = buildOutboundPlan(guardResult.policy);
+      if (outboundPlan) body._grOutbound = outboundPlan;
+    }
+    if (guardResult?.masked) log.info("GUARDRAIL", `Masked ${guardResult.masked} match(es) inbound (${guardResult.policy?.id})`);
+  } catch { /* guardrails fail open — routing must not depend on the policy store */ }
 
   // Apply Gateway Prompt Injections for Combo or Model
   try {
@@ -434,7 +464,6 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
 
   // If Semantic Cache hit, return immediately without touching accounts or upstream
   const chatSettingsEarly = await getSettings();
-  console.log(`[EARLY_CACHE_CHECK] model: ${provider}/${effectiveModel}, enabled: ${chatSettingsEarly.semanticCacheEnabled}`);
   if (chatSettingsEarly.semanticCacheEnabled) {
     const cached = checkSemanticCache(body, `${provider}/${effectiveModel}`);
     if (cached) {
@@ -461,12 +490,17 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
   let lastError = null;
   let lastStatus = null;
   let lastHeaders = null;
+  // Set when the upstream told us the conversation belongs to another account. The
+  // account that finally answers is the real owner, so it must become the pin —
+  // otherwise the next turn picks by queue depth, lands on a stranger and 403s again.
+  let healedPin = false;
 
   while (true) {
     const credentials = await getProviderCredentials(provider, excludeConnectionIds, model, {
       requestedModel: requestedModel || model,
       conversationKey,
       body,
+      apiKey,
     });
 
     // All accounts unavailable
@@ -603,11 +637,30 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       }
     });
 
-    if (result.success) return result.response;
+    if (result.success) {
+      if (healedPin && conversationKey) {
+        setAffinityConnection(provider, conversationKey, credentials.connectionId);
+        log.info("FREEPI", `Conversation owner found → pinned to ${credentials.connectionName || credentials.connectionId?.slice(0, 8)}`);
+      }
+      return result.response;
+    }
+
+    // Client aborted (499): stop immediately instead of cascading through every proxy/account
+    if (result.status === 499 || request?.signal?.aborted) {
+      return result.response;
+    }
+
+    // A request-scoped Claude failure (model-level 429, entitlement refusal,
+    // transport error) belongs to this request. Rotating accounts or cooling
+    // the credential down would evict a healthy connection.
+    const claudeError = provider === "claude"
+      ? classifyClaudeError(result.status, result.error, result.response?.headers)
+      : null;
+    if (claudeError?.requestScoped) return result.response;
 
     // Antigravity 409/429: refresh live quota to get exact resetAt before locking
     let quotaResetMs = null;
-    let resetsAtMs = result.resetsAtMs;
+    let resetsAtMs = result.resetsAtMs || claudeError?.resetsAtMs;
     if (provider === "antigravity" && (result.status === 409 || result.status === 429)) {
       quotaResetMs = await handleAntigravityQuotaError(
         credentials.connectionId, result.status, model,
@@ -623,10 +676,18 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       : (await markAccountUnavailable(credentials.connectionId, result.status, result.error, provider, model, resetsAtMs)).shouldFallback;
 
     if (shouldFallback) {
-      // FreePI strictly prohibits account rotation mid-conversation.
-      // Do not fall back to another account if this is an existing conversation thread.
+      // FreePI pins a conversation to the account that started it, so rotating mid-thread
+      // normally breaks the next turn. The exception is the pin mismatch itself: the
+      // upstream said this account does not own the conversation, which means the
+      // current account is the wrong one and moving on is the only way to heal it.
       const isFreepi = provider === "freepi" || provider === "fp";
-      if (isFreepi && conversationKey) {
+      const pinMismatch = isFreepi && typeof result.error === "string"
+        && result.error.includes("belongs to another free-pi account");
+      if (pinMismatch) {
+        healedPin = true;
+        log.warn("FREEPI", `Conversation is pinned to another account → trying the next one (not ${credentials.connectionName || credentials.connectionId?.slice(0, 8)})`);
+      }
+      if (isFreepi && conversationKey && !pinMismatch) {
         log.warn("FREEPI", `Prevented account rotation mid-conversation for ${credentials.connectionName || credentials.connectionId?.slice(0, 8)}`);
         return result.response;
       }

@@ -1,3 +1,539 @@
+# v0.2.1 (2026-12-11)
+
+### Feature — Providers & OAuth: Google AI Plan, OpenCode Console OAuth, Desearch, MiniMax M4 & Capabilities Sync
+
+- **Google AI Plan & OpenCode Console OAuth** (`open-sse/utils/dpop.js`, `open-sse/services/googleAiPlanAuth.js`, `open-sse/executors/google-ai-plan.js`, `open-sse/providers/registry/{google-ai-plan,opencode-go,opencode-zen}.js`, `open-sse/providers/shared.js`, `open-sse/services/tokenRefresh{,/providers}.js`, `src/lib/oauth/providers/{google-ai-plan,opencode-console}.js`, `src/lib/providerNormalization.js`, `src/app/api/providers/{route,[id]/route,[id]/test/testUtils}.js`, `src/app/api/oauth/[provider]/[action]/route.js`, `src/shared/components/OAuthModal.js`, `src/app/(dashboard)/dashboard/providers/[id]/page.js`, `public/providers/google-ai-plan.png`) — added RFC 9449 DPoP support, lazy `GoogleAiPlanExecutor`, `gemini-flash-lite-latest` capabilities, `dpopJwk` redaction in `sanitizeConnectionResponse()`, and OpenCode Console OAuth (`refreshOpencodeToken()`) while preserving XRouter's `/zen/go/v1/...` endpoints on `opencode-go`.
+- **Desearch search provider & Mistral Vibe executor** (`open-sse/providers/registry/desearch.js`, `open-sse/services/desearch.js`, `open-sse/handlers/search/{index,callers,normalizers}.js`, `src/app/api/providers/validate/route.js`, `public/providers/desearch.png`, `open-sse/executors/{mistral,index}.js`) — added Desearch web search integration and registered `mistral` and `google-ai-plan` lazy executors.
+- **MiniMax M4, live catalogs, capability overrides & provider quirks** (`open-sse/services/{minimaxModels,kiroModels}.js`, `open-sse/providers/{capabilities,customCapsOverride,pricing}.js`, `open-sse/providers/registry/{minimax,minimax-cn,opencode-go}.js`, `open-sse/translator/{formats/claude,concerns/paramSupport}.js`, `src/lib/modelCatalog/{liveCatalogs,sync}.js`, `src/app/api/providers/[id]/models/route.js`, `src/instrumentation.js`) — added MiniMax M4 models and live model discovery (`minimax-cn` alias preserved), `customCapsOverride.js` DB override source installed at instrumentation boot, `*glm-5.4*` vision/video/PDF flags, Kiro `TokenType: API_KEY`/`EXTERNAL_IDP` catalog handling without `profileArn`, and `opencode-go` `reasoningAliasFields` + `muse-ember-1.1-free` `stop` filtering.
+
+### Feature — Media (TTS / STT / Image): xAI Grok TTS & STT, OpenRouter/Fish Audio TTS, Codex Image Usage & HuggingFace Router
+
+- **xAI Grok TTS & STT, OpenRouter TTS & Fish Audio** (`open-sse/handlers/ttsProviders/{xai,openrouter,index}.js`, `open-sse/providers/registry/{xai,openrouter}.js`, `open-sse/config/ttsModels.js`, `open-sse/handlers/{ttsCore,sttCore}.js`, `src/shared/constants/ttsProviders.js`, `src/sse/handlers/{tts,stt}.js`, `src/sse/services/auth.js`) — added first-party xAI TTS & STT support (`options.authType` credential filtering), forwarded `body.response_format` alongside query params and called `clearAccountError()` on TTS success in `src/sse/handlers/tts.js`, aligned OpenRouter & Fish Audio TTS registry models, and removed duplicate `./venice.js` (`p157`) registry import in `open-sse/providers/registry/index.js`.
+- **Codex image usage, HuggingFace router & Gemini Live STT** (`open-sse/handlers/imageGenerationCore.js`, `open-sse/handlers/imageProviders/{codex,huggingface}.js`, `open-sse/handlers/{codexSttAudio,geminiLiveStt}.js`, `open-sse/providers/registry/{gemini,huggingface}.js`) — passed `onUsage` and `body` into image adapter hooks, extracted `image_generation_call` items from Codex `response.completed`/`response.done` frames, updated HuggingFace fal-ai vs custom TGI `baseUrl` payload handling, and updated Gemini Live STT / Codex STT audio handling.
+
+### Bug Fix & Hardening — Auth, Quota Recovery, Streaming, Database Schema & Dependencies
+
+- **Claude & Codex 429 quota lock recovery** (`src/sse/services/claudeQuotaRecovery.js`, `src/sse/services/codexQuotaRecovery.js`, `src/app/api/usage/[connectionId]/{route,claude-reset/route}.js`, `src/sse/services/auth.js`) — added live OAuth usage recovery probes (`MAX_PROBE_ENTRIES = 500`) and grant-consume lock clearing for Claude, set `PROBE_TTL_MS = 180_000` for Codex, added background lock probing during account selection, and added `releaseRateLimitFromUsage()` on `/api/usage/[connectionId]`.
+- **Database `apiKeys.note` additive schema & key metadata editing** (`src/shared/constants/apiKeys.js`, `src/lib/db/schema.js`, `src/lib/db/repos/apiKeysRepo.js`, `src/lib/db/index.js`, `src/app/api/keys/[id]/route.js`, `src/app/(dashboard)/dashboard/endpoint/EndpointPageClient.js`) — bumped `SCHEMA_VERSION` from `18` to `19`, added additive `note` column (`API_KEY_NOTE_MAX_LENGTH = 500`, `API_KEY_NAME_MAX_LENGTH = 100`) preserved across `exportDb`/`importDb`/`importDbProgressive`, and integrated validated `note` display/editing in the Endpoint UI while keeping XRouter ACL/limits/audit rules intact.
+- **Claude thinking store, Responses idle timeout, Codex tools & system hardening** (`open-sse/services/{claudeThinkingStore,claudeTlsClient,lazyRuntime}.js`, `open-sse/executors/{claude,codex}.js`, `open-sse/utils/{claudeSignature,codexToolSchema,proxyFetch,responsesJsonIdleTimeout,stream}.js`, `open-sse/handlers/{chatCore,chatCore/sseToJsonHandler,responsesHandler}.js`, `open-sse/rtk/systemInject.js`, `open-sse/config/errorConfig.js`, `src/lib/tunnel/tailscale/tailscale.js`, `src/lib/headroom/detect.js`) — ported Claude thinking signature store, Responses JSON idle timeout handling (`RESPONSES_JSON_IDLE_TIMEOUT_MS` documented in `.env.example`), Codex boolean `tool.strict` preservation & SSE bootstrap handling, proxy dispatcher stale-socket retry & `directFetch.proxyCapable` routing in `proxyFetch.js`, Tailscale `execFileSync("pgrep")` probe, and Headroom pipx symlink detection.
+- **Security dependency bumps** (`package.json`) — updated `wreq-js` (`^3.3.0`, installed `3.3.0`), `node-forge` (`^1.4.4`), `ws` (`^8.23.2`), and added npm `overrides` (`cross-spawn` `^7.1.2`, `dompurify` `^3.5.1`, `ip-address` `^10.7.4`, `@typescript-eslint/typescript-estree.minimatch` `^11.0.12`).
+
+### Improvement — Dashboard UI & Runtime i18n
+
+- **Runtime i18n attribute & UI translation** (`src/i18n/{runtime,RuntimeI18nProvider}.js`, `src/app/(dashboard)/dashboard/token-saver/TokenSaverClient.js`, `public/i18n/literals/{id,th,vi,zh-CN}.json`) — added attribute translation (`placeholder`, `title`, `aria-label`, `alt`) with symbol-backed source restoration, skipped `material-symbols-outlined` ligatures, triggered re-renders on locale change, and merged missing Combos/Token-Saver literals into `id`/`th`/`vi`/`zh-CN`.
+- **Form & provider card UX** (`src/shared/components/Input.js`, `src/shared/utils/bulkAdd.js`, `src/app/(dashboard)/dashboard/providers/[id]/AddApiKeyModal.js`, `src/app/(dashboard)/dashboard/media-providers/web/page.js`) — added clear button to `Input`, extracted `nextConnectionName()` prefill on connection creation, and added per-provider connection toggles on `/dashboard/media-providers/web`.
+- **Verified** — `combined-vitest` passed `34/35` files (`1` skipped on non-Linux; `342/345` tests passed, `3` skipped), `node --test` on `venice-proxy-health.test.js` & `proxy-tls-classification.test.js` passed (`17/17`), `verify-oauth-urls.mjs` & `wreq-js` `3.3.0` import check passed, and `npx next build` (Turbopack, `161/161` pages) + `node scripts/copy-standalone-assets.mjs` exited `0`.
+
+### Improvement — Web-Cookie Providers: Pure-Protocol Execution, Live Catalogs, Tool-Call Bridging & Diagnostics
+
+- **ChatGPT Web executor, Sentinel PoW & live session/usage probing** (`open-sse/executors/chatgpt-web.js`, `open-sse/executors/chatgptWebProtocol.js`, `open-sse/executors/index.js`, `open-sse/services/usage.js`, `open-sse/services/usage/chatgpt-web.js`, `open-sse/providers/registry/chatgpt-web.js`) — implemented `ChatGptWebExecutor` (`chatgpt-web`, aliases `cgw`, `chatgpt-cookie`) over XRouter's bounded `wreqSessionPool` (`chrome_133`) with `/api/auth/session` exchange, `Set-Cookie` rotation persistence to SQLite, `/backend-api/models` live catalog discovery (`fetchChatGptWebModels`), `/backend-api/sentinel/chat-requirements` SHA3-512 PoW solver (`solveChatGptPow`), `/backend-api/f/conversation` `delta_encoding: v1` incremental SSE reader (`ChatGptStreamReader`), `getChatGptWebUsage()`, and model context lengths across the static catalog.
+- **Gemini Web `StreamGenerate` hardening & live `otAQ7b` model catalog** (`open-sse/executors/gemini-web.js`, `open-sse/executors/geminiWebProtocol.js`, `open-sse/providers/registry/gemini-web.js`) — split protocol logic into `geminiWebProtocol.js`, added `fetchGeminiWebModels()` (`batchexecute?rpcids=otAQ7b` with `gemini-auto` default fallback), `CARBON_SLOTS` support, `RotateCookies` + `Set-Cookie` persistence, incremental NDJSON frame parsing (`GeminiStreamFrames`), and pre-200 failure/error detection (`BardErrorInfo` codes and canned HTTP-200 failure responses).
+- **DeepSeek Web protocol hardening & attachment/continuation support** (`open-sse/executors/deepseek-web.js`, `open-sse/executors/deepseekWebProtocol.js`, `open-sse/providers/registry/deepseek-web.js`) — extracted `deepseekWebProtocol.js` (`DEEPSEEK_APP_VERSION = "2.4.0"`, `probeDeepSeekAccount()`, `prepareDeepSeekFiles()`, `iterDeepSeekSse()`, `DeepSeekPatchReader`, search citation appending, multi-turn delta continuation, and up to `MAX_DEEPSEEK_CONTINUES = 20` continuation passes) and published `contextLength: 128000` across DeepSeek Web models.
+- **Shared tool-call bridge, capabilities & dashboard/API wiring** (`open-sse/executors/webCookieToolBridge.js`, `open-sse/providers/capabilities.js`, `src/app/(dashboard)/dashboard/providers/[id]/{AddApiKeyModal,page}.js`, `src/app/api/providers/[id]/{models/route,test/testUtils}.js`, `src/app/api/providers/validate/route.js`) — added `heldFromToolBridge()` prefix holding across fence/marker/XML/`{"tool_calls":` shapes, forced `tools`/`vision`/`pdf` capability flags via `finalizeProviderCapabilities()`, wired live catalog refresh & account probes for `gemini-web`, `chatgpt-web`, and `deepseek-web`, and added `__Secure-next-auth.session-token` modal placeholder hints.
+- **Verified** — `npx vitest run tests/unit/chatgpt-web.test.js tests/unit/deepseek-web.test.js tests/unit/gemini-web.test.js` passed (`31/31` unit tests across `gemini-web.test.js` `11/11`, `deepseek-web.test.js` `11/11`, and `chatgpt-web.test.js` `9/9`; `6/6` files / `62/62` tests including `.next/standalone`).
+
+# v0.2.0 (2026-12-10)
+
+### Improvement — Usage Analytics: Eliminate CPU Spikes on Timeframe Switching
+
+- **Deduplicate period fetches & SSE initial load** (`src/shared/components/UsageStats.js`, `src/app/api/usage/stream/route.js`, `src/app/(dashboard)/dashboard/usage/components/{UsageChart,ErrorClassificationTab,ModelLeaderboardTab,TokenSavingsTab}.js`) — added `?skipInitial=1` to `/api/usage/stream` so switching periods sends a lightweight `pending` snapshot (`getActiveRequests()`) instead of re-running a duplicate full `getUsageStats()` query and triggering a double `UsageChart` refetch, and added `AbortController` cleanup across period tabs.
+- **SQLite `GROUP BY` aggregation & bounded caches** (`src/lib/db/repos/usageRepo.js`, `src/lib/db/index.js`) — moved `today`, `24h`, `filterApiKey`, 48h `lastUsed` overlay, and hourly/minute chart buckets from full-row JS `JSON.parse()` / `new Date()` loops into SQLite `GROUP BY` queries; added bounded 5s `stats`/`chart`/`sparks` caches (with in-flight deduplication) and a 60s parsed `usageDaily` cache (`DAILY_CACHE_MAX = 400`) invalidated immediately on `saveRequestUsage()`, `importDb()`, and `importDbProgressive()` via `invalidateUsageCaches()`; switched metadata lookups to column-only cached queries; and lowered `recentRequests` scan limit from `1000` to `120`.
+- **Add `usageHistory` indexes** (`src/lib/db/schema.js`) — bumped `SCHEMA_VERSION` from `17` to `18` and added `idx_uh_apikey_ts` (`(apiKey, timestamp DESC)`) plus partial index `idx_uh_nonzero_id` (`(id DESC) WHERE promptTokens > 0 OR completionTokens > 0`).
+- **Verified** — `verify_usage_optimization.mjs` (`8/8` passed, confirming `idx_uh_apikey_ts` query plan, SQL bucket accuracy, and cache invalidation), `usage-charts.test.js` + `usage-topology-providers.test.js` (`22/22` passed), `run_vitest_shim.mjs` (`20/20` passed), and `npx next build` (Turbopack, `161/161` pages) + `node scripts/copy-standalone-assets.mjs` (exit `0`).
+
+### Bug Fix — Database Endpoints: Password Rate Limiting, Summary Auth & Export Warnings
+
+- **Per-IP password lockout & `?summary=true` auth** (`src/lib/auth/cliToken.js`, `src/app/api/settings/database/route.js`, `src/app/api/settings/database/jobs/route.js`, `src/app/api/settings/database/jobs/[jobId]/route.js`) — added `verifyPasswordWithRateLimit()`, `passwordAuthErrorResponse()` (`429` + `Retry-After` + `NO_STORE_HEADERS` via `loginLimiter.js`), and `hasValidAdminSession()` (rejecting `apikey` sessions); enforced password rate limiting across all `/api/settings/database*` endpoints without blocking `verifyPollToken()` or `x-9r-cli-token`; and gated `?summary=true` behind CLI token, admin session, or rate-limited password.
+- **Warn on unrecoverable `autoBackup` fields** (`src/lib/db/index.js`, `src/app/api/settings/database/route.js`) — updated `exportDb()` (with `exportOpts.warnUnrecoverable` to prevent duplicate warnings during imports) to log `console.warn` and emit `X-AutoBackup-Unrecoverable` on `GET /api/settings/database`.
+- **Verified** — `cli-token-auth.test.js`, `credential-vault.test.js`, and `import-job-poll-token.test.js` (`20/20` unit tests via `run_vitest_shim.mjs`; `5/5` DB plaintext checks).
+
+# v0.2.0 (2026-12-09)
+
+### Change — Database Storage: Plaintext Provider & Backup Credentials (9Router Parity)
+
+- **Plaintext provider credentials & foreign ciphertext safety** (`src/lib/db/repos/connectionsRepo.js`, `src/lib/db/index.js`) — updated `connToRow()` and `prepareImportedConnection()` to persist `apiKey`, `accessToken`, and `refreshToken` as plaintext (decoding recoverable `enc:v1:...` values without re-sealing), preserved unreadable foreign `enc:v1:...` blobs across metadata edits and `cleanupProviderConnections()` via `SEALED_RAW_KEY`, unified `UNSEAL_ERROR_MSG`, and invalidated `getRouteSnapshot()` in `importDb()` / `importDbProgressive()`.
+- **Shared CLI token auth & strict `no-store` headers** (`src/lib/auth/cliToken.js`, `src/app/api/settings/database/route.js`, `src/app/api/settings/database/jobs/route.js`, `src/app/api/settings/database/jobs/[jobId]/route.js`) — extracted constant-time `isValidCliToken()` / `isCliRequest()` (`crypto.timingSafeEqual` against `getConsistentMachineId("9r-cli-auth")`) and added `Cache-Control: no-store, private` / `Pragma: no-cache` headers across all database routes.
+- **Plaintext auto-backup & Telegram tokens** (`src/lib/vault/credentialVault.js`, `src/lib/db/repos/autoBackupRepo.js`, `src/lib/db/repos/connectionRepo.js`, `src/shared/services/telegramBotService.cjs`) — added `decryptLegacyMachineSecret()` and `normalizeAutoBackupConfig()` for immediate legacy decode on import/export, stopped encrypting `tgBotToken`, `ghToken`, and `telegram.botToken` on write, validated 3-part AES-GCM hex strings in `decryptSecret()` so plaintext tokens with colons pass untouched, and aligned `telegramBotService.cjs` legacy key fallbacks.
+- **Automatic plaintext migration & scoped file hardening** (`src/lib/db/migrations/004-decrypt-vault-plaintext.js`, `src/lib/db/migrations/index.js`, `src/lib/db/schema.js`, `src/lib/db/migrate.js`, `src/lib/db/paths.js`, `src/lib/db/driver.js`, `src/lib/db/backup.js`, `src/lib/db/adapters/{better,bun,node,sqljs}Adapter.js`) — added migration `#4` (`decryptVaultSecretsToPlaintext()`, `SCHEMA_VERSION` `16 → 17`) with `"1"` / `"partial"` state tracking, `ranLegacyImport` re-check, atomic rollback propagation, and scoped synchronous `withPrivateUmask()` (`0o077`) enforcing `0700` dirs and `0600` DB/WAL/SHM/backup files.
+- **Verified** — `credential-vault.test.js`, `cli-token-auth.test.js`, `import-job-poll-token.test.js`, and `db-migration-chain.test.js` (`19/19` unit tests; `5/5` DB plaintext checks).
+
+### Bug Fix — FreePI: Keep Free Unlimited Models Active, Recover 429 Concurrent Overlaps & Auto-Reset Stuck Sessions
+
+- **Keep `isFree` models active across credit/cap locks** (`open-sse/services/accountFallback.js`, `src/sse/services/auth.js`, `open-sse/config/errorConfig.js`, `src/lib/db/repos/connectionsRepo.js`) — added `isFreePiFreeModel()`, `isFreePiCreditOrCapError()`, `isFreePiAuthDead()`, and `isFreePiFreeBypass()` so `free_unlimited` models (`particle`, `deepseek-v4.1-flash`, `glm-5.3-flash`, `deepseek-v4-flash`, `savant-1.4`) bypass `modelLock___all` and account cooldowns unless auth is dead (`401`/`needs_reauth`/`expired`), scoped credit/cap errors (`402`, `daily_cap`, `hourly_ceiling`, `insufficient_credits`) to the failing model only, and excluded credit-only FreePI errors from `pruneDeadProviderConnections()`.
+- **Auto-reset stuck sessions & `savant-1.4` registry sync** (`open-sse/executors/freepi.js`, `open-sse/providers/registry/freepi.js`, `src/app/api/providers/suggested-models/filters.js`) — added `resetFreePiSessions()` (`POST https://api.freepi.ai/session/reset`) to retry once on `409 concurrent_session`, and registered `savant-1.4` (`isFree: true`).
+- **Recover transient `429 concurrent` overlaps & shared queue state** (`open-sse/executors/freepi.js`, `open-sse/config/errorConfig.js`, `src/app/api/providers/[id]/test/testUtils.js`) — moved queue/session state onto `globalThis.__xrouterFreePiExecutorState`, serialized `probeFreePi()` through `acquireFreePiQueueLock()`, added abort-aware jittered backoff (`2000ms`, `3500ms`, `6000ms`) + `ABORT_SETTLING_DELAY_MS` (`2500ms`) for `429 concurrent` recovery, and marked `"one request at a time"` / `'"code":"concurrent"'` as non-locking (`lock: false, retryOther: true`).
+- **Verified** — `node --test tests/unit/freepi-provider.test.js` (`76/78` passed including `5/5` new `429 concurrent` tests and `5/5` free-model lock tests; `1` pre-existing regex assertion failure at `clearAffinity` line 733 + parent suite).
+
+# v0.1.8 (2026-12-08)
+
+### Bug Fix — Venice Proxy Pool, Build & Installer Portability (#65, #66, #67, #68)
+
+- **Venice proxy health ranking, TLS classification & portable proxy file (`#65`, `#67`)** (`open-sse/executors/venice.js`, `open-sse/utils/proxyFetch.js`, `tests/unit/{venice-proxy-health,proxy-tls-classification,venice-proxy-file}.test.js`) — added persistent per-lane proxy health ranking (`VENICE_PROXY_MAX_FAIL`, `VENICE_MAX_ATTEMPTS`, `VENICE_PROXY_TIMEOUT`), classified TLS cert errors via `isTlsCertError()` as proxy faults, and resolved `venice-proxies.txt` across `VENICE_PROXY_FILE`, `<DATA_DIR>`, and checkout root.
+- **Standalone assembly & piped installer hardening (`#66`, `#68`)** (`assemble.sh`, `install.sh`, `tests/install/install-wizard.test.sh`) — resolved repository root dynamically via `BASH_SOURCE` in `assemble.sh`, and hardened `install.sh` for piped `curl | bash` (`/dev/tty` prompts, secret preservation on upgrade, atomic staged builds, `--dry-run`/`--skip-build`/`--skip-service`, and 37 shell assertions).
+
+### Bug Fix — Runtime Memory & Semantic Cache: Heap Headroom & Payload Bounds
+
+- **Container V8 heap allocation** (`Dockerfile`) — raised `NODE_OPTIONS` `--max-old-space-size` from `256` to `352` MB to prevent premature V8 heap OOM on 512 MB containers while leaving native memory headroom.
+- **Bounded semantic cache footprint** (`open-sse/rtk/semanticCache.js`, `tests/unit/semantic-cache.test.js`) — scaled constrained-runtime defaults via `resolveSemanticCacheLimits()` (`200` default / `250` max entries, `8 MB` cap), skipped oversized prompts (`> 32 KiB`) and responses (`> 64 KiB`), removed unused `userNgrams` allocations, and enforced count/byte LRU eviction via `evictExcessEntries()`.
+- **Verified** — semantic cache (`5/5`), token-saver options (`9/9`), and format/tool isolation guard (`4/4`) unit tests passed.
+
+### Improvement — CLI Tools: Pure-Node Binary Discovery, Summary Mode & Bundle Split
+
+- **Pure-Node `PATH` lookup & cached batch statuses** (`src/app/api/cli-tools/_cliDetect.js`, `src/app/api/cli-tools/all-statuses/route.js`, 19 `*-settings/route.js` routes) — replaced 18 concurrent `where`/`which` shell spawns with 30s-cached `isCommandAvailable()`, added 20s `getCachedCliStatuses()` TTL cache (`withTimeout(..., 2500, null)`, `?refresh=1`), and added lightweight `?summary=1` (`{ installed, hasXRouter }`) responses.
+- **Lazy detail cards & non-blocking overview render** (`src/app/(dashboard)/dashboard/cli-tools/{page,CLIToolsPageClient}.js`, `components/{ToolSummaryCard,MitmLinkCard}.js`, `[toolId]/ToolDetailClient.js`) — removed barrel imports and unused `getMachineId()`, lazy-loaded all 14 detail cards with `next/dynamic`, and rendered cards immediately with `"Checking..."` badges.
+- **Verified** — pure-Node 18-CLI probe measured `7.95–10.85ms` cold / `0.22–0.25ms` warm (vs `616.6ms`), `/dashboard/cli-tools` client bundle dropped from `849.8 KB` to `641.6 KB`, Turbopack build + standalone asset copy exited `0`, and `GET /api/health` returned `200`.
+
+### Enhancement — Share Monitor & Manifest: Full-Width Landscape Dashboard & Orientation Unlock
+
+- **Unlock PWA / mobile orientation** (`src/app/manifest.js`) — changed `orientation` from `'portrait-primary'` to `'any'` so landscape viewing works on mobile browsers and installed PWAs.
+- **Full-width responsive `/share/[token]` layout** (`src/app/share/[token]/page.js`) — replaced `max-w-[980px]` with full-width responsive grids (`grid-cols-2 sm:grid-cols-3 lg:grid-cols-6` KPI cards, `sm:landscape:grid-cols-2 md:grid-cols-3` summary cards, `lg:grid-cols-12` charts + recent requests table), keeping `max-w-3xl` for `UnavailableState`.
+
+# v0.1.8 (2026-12-07)
+
+### Improvement — Runtime Optimization: Auth Guard Caching, Shared `globalThis` State, Lazy Executors & Bounded `wreq-js` Pool
+
+- **Auth guard & server hot-path** (`custom-server.js`, `src/dashboardGuard.js`, `scripts/copy-standalone-assets.mjs`, `src/lib/consoleLogBuffer.js`) — isolated `ensureAuthGuardHooksRegistered()` behind a single-registration `guardHooksRegistered` flag so `getGuardModule()` only clears `guardModulePromise` on load failure without re-registering ESM hooks, added `try/catch` around `decodeURIComponent()` in `toGuardRequest()`, copied `scripts/auth-guard-hooks.mjs` in `copyStandaloneAssets()`, skipped cookie/session lookups when `auth_token` is absent, tightened `canAccessLocalOnlyRoute()` so remote access requires a valid JWT session plus same-host `Origin`, and reduced allocations in `consoleLogBuffer.js` (fast-path `stripAnsi()`, in-place `splice()`, skip queuing when `listenerCount("lines") === 0`).
+- **DB caches, shared `globalThis` state & WAL checkpoint tuning** (`src/lib/db/index.js`, `src/lib/db/repos/{settingsRepo,apiKeysRepo,abuseRepo,connectionsRepo,requestDetailsRepo}.js`, `src/lib/db/adapters/{betterSqliteAdapter,nodeSqliteAdapter}.js`, `src/sse/services/{auth,antigravityQuota,circuitBreaker,conversationAffinity}.js`) — added a 5s `globalThis` cache to `getSettings()` (`__xrouterSettingsCache`, `invalidateSettingsCache()`), added a 3s guard cache (`API_KEY_GUARD_CACHE_MAX_SIZE = 500`, `invalidateApiKeyValidationCache()`) for unconstrained API key checks with invalidation across `apiKeysRepo.js`, `abuseRepo.js` (`setKeyAcl`, `deleteKeyAcl`), and `importDb()`, shared caches/mutex/timers/buffers across ESM and Next.js realms via `globalThis` (`connectionsRepo`, `requestDetailsRepo` with `flushTimer?.unref?.()` and single shutdown hook registration, `auth.js`, `antigravityQuota.js`, `circuitBreaker.js`, `conversationAffinity.js`), and switched periodic SQLite WAL checkpoints from `TRUNCATE` (60s) to non-blocking `PASSIVE` (5 min), keeping `TRUNCATE` on close/manual checkpoint.
+- **Lazy executor registry & shared `wreq-js` session pool** (`open-sse/index.js`, `open-sse/executors/index.js`, `open-sse/handlers/{chatCore,embeddingsCore,imageGenerationCore,imageProviders/antigravity}.js`, `src/app/api/translator/{send,translate}/route.js`, `src/app/api/usage/[connectionId]/route.js`, `src/shared/services/quotaAutoPing.js`, `open-sse/services/wreqSessionPool.js`, `open-sse/services/{kiloTlsClient,opencodeTlsClient,zcodeTlsClient}.js`, `open-sse/executors/venice.js`) — converted `open-sse/executors/index.js` to lazy dynamic `import()` via `getExecutorAsync()` (keeping sync `getExecutor()` and Vitest preload compatibility) and migrated async handlers/routes; added `open-sse/services/wreqSessionPool.js` (`createWreqSessionPool()`, shared `getWreqModule()`, ref-counted `acquire`/`release`/`retire` leases) and migrated `kiloTlsClient.js`, `opencodeTlsClient.js`, `zcodeTlsClient.js` (`MAX_TLS_SESSIONS = 16`, 3m idle TTL), and `venice.js` (`MAX_TLS_SESSIONS = 16`, 5m idle TTL).
+- **Tests** (`tests/unit/runtime-optimization.test.js`, `tests/unit/custom-server-peer-headers.test.js`, `tests/unit/db-concurrent.test.js`, `tests/unit/db-sqlite-vs-lowdb.test.js`) — added unit tests covering runtime optimization caches/pools/lazy executors and updated peer-header/SQLite concurrency assertions.
+
+### Bug Fix — Auth / OIDC: MITM Bypass `GET` Default for Google OIDC Discovery
+
+- **Fix** (`open-sse/utils/proxyFetch.js`, `src/lib/auth/oidc.js`, `tests/unit/oidc-google-discovery.test.js`) — updated `createBypassRequest()` to default to `options.method || "GET"` instead of `"POST"` (matching standard `fetch()` semantics) and explicitly passed `method: "GET"` in `fetchOidcDiscovery()`, preventing Google OIDC discovery failures through MITM bypass.
+
+### Improvement — Auth Guard: Synchronous `module.registerHooks()` (`105ms -> 5ms` per Dynamic Request) (#64)
+
+- **Symptom** — `AuthGuard` loaded `src/dashboardGuard.js` with `@/` aliases via worker-thread `node:module` `module.register()`, forcing a synchronous cross-thread round-trip on every Next.js dynamic module resolution (~144ms CPU / ~105ms median latency on `/api/health` and 404s, vs 1.2ms on static `/_next` assets).
+- **Root cause** — worker-thread loader hooks (`makeSyncRequest`) serialized every dynamic resolution across threads on the hot path.
+- **Fix** —
+  - `custom-server.js`: `getGuardModule()` / `ensureAuthGuardHooksRegistered()` now register in-thread `nodeModule.registerHooks({ resolve: hooks.resolveSync, load: hooks.loadSync })` once per process (Node >= 22.15), falling back to `module.register()` when unavailable or failing.
+  - `scripts/auth-guard-hooks.mjs`: extracted shared `aliasResult()`, added `resolveSync()` and `loadSync()` (serving both plain and `;base64` `data:text/javascript` shim URLs), and replaced `createRequire("node-machine-id")` in `NMID_SHIM` with direct `/var/lib/dbus/machine-id` / `/etc/machine-id` reading (plus UUID fallback) to avoid `require(esm)` cycles under synchronous hooks.
+- **Verified** — live gateway probes reported in `#64`: `/api/health` `105ms -> 3.8ms` median, `404` `107ms -> 3.1ms`, `/v1/models` `110ms -> 3.8ms`; `/api/keys` and unauthenticated `/v1/models` still return `401`, and streaming completions return `200`.
+
+# v0.1.7 (2026-12-07)
+
+### Improvement — Runtime & Proxy Pools: Low-vCPU Harvester Optimization & Dynamic GC Threshold
+
+- **Adaptive low-vCPU harvester & auto-scan pacing** (`src/lib/network/harvesterUtils.js`, `src/app/api/proxy-pools/harvest/route.js`, `src/app/api/proxy-pools/auto-scan/route.js`) — added `resolveHarvesterRuntimeConfig()` so `<= 1` vCPU containers automatically throttle to `tcpConcurrency = 24`, `maxActiveProbes = 8`, `autoScanBatchSize = 5`, and `batchYieldMs = 20` (vs `120 / 60 / 15 / 10` on `> 2` CPUs, overridable via `HARVEST_*` / `AUTO_SCAN_BATCH_SIZE` envs). Added `computeHarvestCandidateLimit()` (`400..1000` scaled by `target * 40`), `yieldEventLoop()` between batches, and `DEFAULT_MAX_HEALTHY_POOL = 40`.
+- **Stream-bounded feed reader (`readBoundedText`)** (`src/lib/network/harvesterUtils.js`) — reads candidate proxy feeds chunk-by-chunk up to `DEFAULT_MAX_FEED_BYTES` (320 KiB) and immediately calls `reader.cancel()` once the byte cap is reached, avoiding buffering multi-megabyte dumps in memory.
+- **Heap-aware periodic GC** (`custom-server.js`) — replaced fixed GC threshold with `resolveGcThresholdBytes()` (`Math.min(300 MB, 72% of --max-old-space-size / v8 heap_size_limit)`), preventing excessive GC thrashing or late heap growth in 256–512 MB containers.
+- **Unit coverage** (`tests/unit/proxy-harvester-optimization.test.js`) — added tests for bounded stream reads, CPU-based defaults, env overrides, candidate bounds, event-loop yields, and multi-format proxy line parsing.
+
+### Feature — Providers & Dashboard: Upstream Sync (Azure Pools, OAuth Reconnect, Codex Recovery, Capabilities)
+
+- **In-place OAuth Reconnect** (`src/app/(dashboard)/dashboard/providers/[id]/page.js`, `src/app/api/oauth/[provider]/[action]/route.js`, `src/shared/components/OAuthModal.js`, `src/shared/components/EditConnectionModal.js`) — added `Reconnect` action in `EditConnectionModal` and `reconnectConnectionId` handling in `/exchange` & `/poll` (`saveOAuthConnection`) to refresh OAuth tokens in place without losing `id`, `name`, `priority`, `isActive`, or `providerSpecificData` (excluding custom-modal providers including `aws-quick` and `adcode`).
+- **Azure deployment pools** (`open-sse/providers/azureDeployment.js`, `open-sse/executors/azure.js`, `src/shared/components/AzureDeploymentPoolFields.js`, `src/app/(dashboard)/dashboard/providers/[id]/AddApiKeyModal.js`, `src/shared/components/EditConnectionModal.js`, `src/app/api/v1/models/route.js`, `src/sse/services/auth.js`) — opt-in `"pool"` deployment routing mode with UI config, `/v1/models` publishing, credential selection filtering, and URL encoding.
+- **Codex lock recovery & SSE bootstrap failover** (`src/sse/services/codexQuotaRecovery.js`, `open-sse/executors/codex.js`, `src/app/api/usage/[connectionId]/codex-reset-credits/route.js`, `open-sse/services/usage.js`, `src/sse/services/auth.js`) — clears stale local locks on out-of-band Codex quota resets (`getCodexUsage` probe rate-limited to 1/min with `probeTimes` capped at `MAX_PROBE_ENTRIES = 500`) and buffers up to 16 SSE handshake frames so startup overload triggers multi-account failover cleanly.
+- **Models, capabilities & pricing** (`open-sse/providers/capabilities.js`, `open-sse/providers/pricing.js`, `open-sse/providers/registry/nvidia.js`, `open-sse/providers/registry/commandcode.js`, `open-sse/providers/registry/opencode-go.js`, `open-sse/providers/catalogOverride.js`, `src/lib/modelCatalog/sync.js`, `src/lib/db/repos/pricingRepo.js`) — added `GLM-5.4` (1M context, `zai-org/GLM-5.4` in CommandCode + 200K `maxOutput`), `minimaxai/minimax-m3.1-flash` (`openai` `thinkingFormat` on NVIDIA + string-typed schema constraint coercion), OpenCode-Go Jev System One, custom catalog limits, and synced Claude pricing tiers (including 1h cache & `long_context`).
+- **Other provider & UI fixes** — Firecrawl v2 scrape migration (`open-sse/handlers/fetch/index.js`), Ollama Cloud unreported limits & NDJSON stream exemption, CodeBuddy single SSE completion (`open-sse/utils/codebuddyStream.js`), Zed PKCS#1 v1.5 decrypt hardening (`open-sse/shared/zedAuth.js`), Kiro `auto` vision/alias/refresh error handling, no-input Claude tool arg `"{}"` close (`open-sse/translator/response/claude-to-openai.js`), SSRF internal search endpoint override (`src/shared/utils/ssrfGuard.js`), browser language persistence (`src/i18n/preference.js`), and `MINIMAX_CODE_RESPONSE_HEADERS_TIMEOUT_MS` + abort-reason connect timeout (`open-sse/executors/base.js`, `open-sse/executors/minimax-code.js`).
+
+### Hardening — Claude & Antigravity: CLI Fingerprint Alignment, 429 Guard & Resource Safety
+
+- **Claude CLI identity & request shaping** (`open-sse/utils/claudeCliVersion.js`, `open-sse/utils/claudeCloaking.js`, `open-sse/providers/shared.js`, `open-sse/providers/registry/claude.js`, `open-sse/executors/default.js`, `open-sse/translator/formats/claude.js`, `open-sse/services/combo.js`, `src/sse/handlers/chat.js`, `src/sse/services/auth.js`) — aligned `CLAUDE_CLI_VERSION = "2.1.337"` & `CLAUDE_CODE_ENTRYPOINT = "cli"`, pinned `device_id`/`account_uuid` per connection (`ensureClaudeAccountIdentity`), sanitized incompatible params (`tool_choice` with thinking, `top_k`, invalid `top_p`), preserved `injectReasoningContent` -> `stripUnsupportedParams` order + non-stream `stream_options` stripping, classified unified 429 reset windows and request-scoped errors, and added bounded `MAX_ACCOUNT_IDENTITY_CACHE = 500` + `body.cancel()` on `!ok` responses.
+- **Antigravity selective hardening (Antigravity Shield preserved)** (`open-sse/services/antigravity429Guard.js`, `open-sse/executors/antigravity.js`, `open-sse/executors/base.js`, `open-sse/providers/registry/antigravity.js`, `open-sse/config/appConstants.js`) — ported per-request 429 attempt budget & bounded refusal replay cache (`REFUSAL_MEMORY_MAX_ENTRIES = 500`), SQLite `getGeminiThoughtSignature` restore, native `buildIdeIdentity` labels, `normalizeClaudeToolResultTurns` (`GEMINI_ROLE`), Gemini-4 sampling param strip, HTTP streaming `peekFirstSseEvent` readiness watchdog + `"504": { attempts: 0 }`, and ZCode/Codex/Claude Agent SDK fingerprint rules + empty system part removal — while preserving Antigravity Shield (`antigravityPromptCloak`, `agyCliExecutor`, `antigravityTlsFetch`, `isAntigravityQuotaDrained`) and `"aicode-consumers"` fallback.
+
+### Improvement — RTK Token Saver: Lossless Filters, Normalization & Test Output Compression
+
+- **Lossless pipeline & normalization** (`open-sse/rtk/constants.js`, `open-sse/rtk/autodetect.js`, `open-sse/rtk/index.js`, `open-sse/rtk/filters/buildOutput.js`, `open-sse/rtk/filters/gitStatus.js`, `open-sse/rtk/filters/tree.js`, `open-sse/rtk/filters/dedupLog.js`, `open-sse/rtk/filters/ls.js`) — disabled lossy auto-filters (`git-log`, `git-diff`, `grep`, `read-numbered`, `smart-truncate`), preserved order in `buildOutput`, removed file/line truncation caps, exempted `Read`/`read_file`/`view` outputs, and added `normalizeToolResult()` for ANSI/CR redraw stripping while keeping XRouter RTK extensions (`semanticCache.js`, `pxpipe.js`, `caveman.js`, `antislop.js`, `headroom.js`, `kernel.js`, `ponytail.js`) intact.
+- **Test output filters** (`open-sse/rtk/filters/pytest.js`, `open-sse/rtk/filters/goTest.js`, `open-sse/rtk/registry.js`) — added `pytest` and `goTest` filters that collapse passing noise while keeping failure traces and build errors verbatim.
+
+# v0.1.6 (2026-12-05)
+
+### Improvement — Proxy Pools: Datacenter-Grade Feed Mix, Yield Tiers & Bounded Reads
+
+- **Rebuilt `HARVEST_FEEDS` around measured yield** (`src/app/api/proxy-pools/harvest/route.js`) — probed 33 candidate public feeds and kept the 19 that actually return `ip:port` rows. Dropped dead/silent sources (`stormsia`, `vakhov`, `proxyscrape v4`, `proxifly`, `hideip.me`, `proxy-list.download`, `MuRongPIG` 404, `KangProxy` 404, `ALIILPROXY` 404, `hanagai` 404, `yemixzy` 404). Datacenter egress is acceptable for rotation, so raw high-volume dumps now lead instead of residential-only lists.
+- **Tiered ordering** — Tier 1 (8 very-high-yield dumps: `ErcinDedeoglu` 65.2k rows, `SevenworksDev` 162k, `databay-labs` 6.9k, `Anonym0usWork1221` 4.5k, `komutan234` 2.7k, `TheSpeedX` 2.1k, `jetkai` 1.8k, `casals-ar` 517k) fills `PRIORITY_FEED_COUNT = 8`; Tier 2 (9 curated medium-yield) and Tier 3 (Geonode JSON with `latency`/`upTime`/`asn` metadata) follow.
+- **Bounded feed reads** (`MAX_FEED_BYTES = 400_000`) — the 517k-row `casals-ar` dump is truncated before `split("\n")`, so one oversized feed can no longer stall a cycle or spike RSS. Shuffle-then-slice keeps selection fair across the truncated window.
+- **Verified** — all 19 feeds re-probed `HTTP 200` with non-zero `ip:port` counts (2026-12-05); `next lint` clean on the route; no change to probe pipeline (`TCP_CONCURRENCY = 120`, `MAX_ACTIVE_PROBES = 60`), naming, or auto-scan pruning.
+
+# v0.1.5 (2026-12-05)
+
+### Feature — Provider: Kilo Free (`kilo-free` / `kf`) No-Auth Provider, `wreq-js` TLS Layer & Strict Proxy Rotation
+
+- **Dedicated No-Auth provider & catalog filtering** (`open-sse/providers/registry/kilo-free.js`, `open-sse/providers/registry/index.js`, `src/app/api/providers/suggested-models/filters.js`) — separated `kilo-free` (`kf`) from OAuth `kilocode` (`kc`) with 13 verified free chat models (`m?.isFree === true`, excluding auth-gated `pricing: "0"` and tool-only `scaledown/toolcall:free`) and `modelsFetcher` (`type: "kilo-free"`).
+- **`wreq-js` TLS impersonation & fail-fast proxy routing** (`open-sse/services/kiloTlsClient.js`, `open-sse/executors/kilo-free.js`, `open-sse/executors/index.js`, `src/sse/services/auth.js`, `open-sse/executors/base.js`) — added `KiloFreeExecutor` + `kiloTlsFetch()` (`chrome_133` BoringSSL TLS, 64-entry LRU `sessionCache`, 12s `PROXY_CONNECT_TIMEOUT_MS`, pull-based stream cleanup on `broken pipe`), enforced `strictProxy` for `kilo-free` `noauth-proxy` connections, skipped redundant same-proxy `502` retries in `BaseExecutor` (`skipSameProxyRetry`), and added bounded tracking (`MAX_TRACKED_POOLS = 500`) to quarantine and auto-prune MITM (`CERTIFICATE_VERIFY_FAILED`), repeated `403` (`>= 2`), and repeated `502` (`>= 3`) proxies.
+- **Bug fixes & branding** (`open-sse/utils/proxyFetch.js`, `src/sse/handlers/chat.js`, `public/providers/kilo-free.svg`, `src/shared/utils/providerIcon.js`, `src/shared/components/ProviderIcon.js`, `src/app/(dashboard)/dashboard/providers/[id]/page.js`) — defined `isTlsCertError()` in `proxyFetch.js` for `isStaleSocketError()`, stopped `499` client-abort cascade loops in `chat.js`, and added the `KiloLogo` SVG from `kilo.ai` with dark-mode inversion.
+- **Background live-probe validation & context window priority** (`src/shared/services/freeCatalogSync.js`, `src/app/api/providers/suggested-models/route.js`, `src/shared/constants/models.js`, `src/app/api/models/route.js`, `src/app/api/v1/models/route.js`) — sequentially probes uncached `noAuth` chat models (`freeCatalogProbe`, 12h `2xx` / 6h `400-404` TTL), and prioritizes registry/live `contextLength` (`256k`–`1048k`) over capability fallbacks.
+
+### Improvement — Proxy Pools: Harvester Sliding Pipeline, Auto-Scan Pruning & Naming
+
+- **Expanded feeds & sliding worker pool** (`src/app/api/proxy-pools/harvest/route.js`, `src/lib/network/proxyTest.js`) — expanded `HARVEST_FEEDS` to 20 HTTP sources (including Geonode JSON), prioritized the top 8 fresh feeds (`PRIORITY_FEED_COUNT = 8`), replaced batch-blocking chunks with a sliding `TCP_CONCURRENCY = 120` + `MAX_ACTIVE_PROBES = 60` pipeline, added atomic `reservedCount` and `socket.destroy()` cleanup, updated naming to `XRouter-Proxy-<ip>_<port>-[<REG>]`, and cancelled unconsumed `407`/error bodies in `testProxyUrl()`.
+- **Auto-scan dead pruning & live UI refresh** (`src/app/api/proxy-pools/auto-scan/route.js`, `src/app/(dashboard)/dashboard/proxy-pools/page.js`) — pruned unbound `isActive === false` / `testStatus === "dead"` entries immediately in `executeAutoScanCycle()`, and auto-refreshed `/dashboard/proxy-pools` when harvester `lastAdded` increments or finishes.
+- **Verified** — `npx next build` (Turbopack) + `node scripts/copy-standalone-assets.mjs` (exit 0), `GET /dashboard/proxy-pools` (`200`), `GET /dashboard/providers/kilo-free` (`200`), `GET /providers/kilo-free.svg` (`200`), `GET /v1/models` (`13` `kf/*`, `0` `kc/*`), and `POST /v1/chat/completions` (`kf/baidu/ernie-5.5-flash-preview:free` → `HTTP 200`).
+
+### Bug Fix — Images: `[400] You uploaded an unsupported image` on JetBrains
+
+- **Symptom** — `jetbrains/gpt-6-luna` rejected any turn carrying a non-png/jpeg/gif/webp image: `[400]: You uploaded an unsupported image. Please make sure your image has of one the following formats: ['png', 'jpeg', 'gif', 'webp'].` A base64 payload declared as `application/octet-stream` failed differently: `[400]: Invalid MIME type. Only image types are supported.`
+- **Root cause** — nothing normalized image encodings before dispatch. Clients happily send AVIF/TIFF/BMP/HEIC, or base64 with a wrong/absent MIME header (`application/octet-stream`, `image/svg+xml` on PNG bytes). The JetBrains executor is a plain OpenAI-compatible pass-through, so those bytes reached an upstream with a hard four-type allowlist.
+- **Fix** — new `open-sse/translator/concerns/imageFormat.js`: `normalizeImageFormats(body, sourceFormat, targetFormat, provider)` re-encodes every image outside the allowlist into PNG (when the source has alpha) or JPEG q88 via `sharp`, and corrects a lying MIME header when the magic bytes already match an accepted type. Remote URLs are pulled in through the existing SSRF-guarded `fetchImageAsBase64` so the real MIME is verified instead of trusting the upstream's own fetch. Handles OpenAI (`image_url`), Responses (`input_image`), Claude (`base64`/`url` sources) and Gemini (`inlineData`) shapes. Gated to `STRICT_IMAGE_PROVIDERS = { jetbrains }`, per-image fail-open, wired into `open-sse/handlers/chatCore.js` right after the remote-image prefetch.
+- **Verified** — unit probe on 6 encodings: `avif`/`tiff` → JPEG, `png-as-octet-stream`/`png-as-svg` → PNG, already-valid `png`/`webp` untouched, non-strict provider untouched, Claude-shape AVIF → JPEG. `next build` exit 0, `xrouter.service` restarted. Live on `jetbrains/gpt-6-luna` via `POST /v1/chat/completions`: png, jpeg, webp, **avif**, **tiff**, **octet-stream(PNG bytes)** → all **HTTP 200** (previously avif/tiff/octet 400). Claude-format `POST /v1/messages` with an AVIF block → **HTTP 200**.
+
+### Hardening — Images: still `[400] unsupported image` when the payload itself is bad
+
+- **Symptom** — after the re-encode fix, some turns still died with `[400] You uploaded an unsupported image` (or `Invalid base64 image_url`). Reproduced with three shapes on `jetbrains/gpt-6-luna` via `POST /v1/responses`: junk bytes labelled `image/png`, `image/heic` with fake PNG bytes, and an empty `data:image/png;base64,`.
+- **Root cause** — two holes in `imageFormat.js`:
+  1. the MIME used for the allowlist check was `sniffMime(buf) || declared`, so garbage labelled `image/png` passed the check untouched and the upstream rejected it;
+  2. a payload that could not be re-encoded (empty, malformed data URI, unreadable bytes, >size cap) was left as-is instead of being dropped, so one broken screenshot failed the whole turn.
+- **Fix** — bytes are now the only source of truth: `sniffMime()` null ⇒ never treated as valid, always re-encoded, and on failure the part is replaced with a text note (`[image omitted: unsupported image data]`) instead of being forwarded. Malformed `data:` URIs (empty payload / missing comma) are dropped outright, and the re-encode cap is a separate 40 MB (`REENCODE_MAX_BYTES`) so large inline screenshots are still converted. Added `describeImages(body, sourceFormat)` and a `MODALITY` debug line (`found` / declared MIME / byte length / real magic) for journal-only diagnosis.
+- **Verified** — `POST /v1/responses` on `jetbrains/gpt-6-luna`: junk-bytes-png → **200**, heic-labelled garbage → **200**, empty base64 → **200**, valid 64×64 png + jpeg → **200**, text-only → **200**. Full regression on `POST /v1/chat/completions`: png / jpeg / webp / avif / tiff / octet-stream(PNG bytes) / svg-mime-on-PNG → all **200**; Claude-shape AVIF via `POST /v1/messages` → **200**. `next build` exit 0, `xrouter.service` active.
+
+### Bug Fix — Translator: `[400] Invalid MIME type. Only image types are supported.`
+
+- **Symptom** — single-message `openai-responses→openai` request to `jetbrains/gpt-6-luna` failed in ~1.7s with `[400]: Invalid MIME type. Only image types are supported.`
+- **Root cause** — the `input_image` mapper forwarded `image_url || file_id || ""` as the Chat Completions `image_url.url` verbatim. Codex/Responses clients that upload an image by reference send only a `file_id` (`file-abc123`), or a `blob:`/`sandbox:` ref, sometimes with `image_url` as an `{ url }` object. A non-URL string lands in the upstream MIME parser, which reports an unsupported MIME type instead of a bad URL. A `data:` URL whose media type is not `image/*` (e.g. an attached PDF) hits the same 400.
+- **Fix** — `open-sse/translator/request/openai-responses.js`: new `normalizeImageUrl()` resolves string / `{ url }` / `file_id` refs, and `isUsableImageUrl()` only forwards `http(s)://` or `data:image/<subtype>;base64,` URLs. Anything else becomes a text part `[image omitted: unresolved reference]`, so the turn degrades gracefully instead of failing the whole request.
+- **Verified** — translator probe (`/tmp/probe_mime.mjs`, 7 shapes): bare `file_id`, `blob:` ref and `data:application/pdf` → omitted text; `data:image/png` and `{ image_url: { url } }` HTTPS → passed through untouched. `next build` exit 0, `xrouter.service` active, live `POST /v1/responses` on `jetbrains/gpt-6-luna` with the exact `file_id`-only payload → **HTTP 200**, reply `Gambarnya tidak terlihat di sini.` (1.75s).
+
+### Bug Fix — Translator: `role:'tool'` Rejected After Nameless/Hosted Calls or Pruned `function_call` Items
+
+- **Symptom** — `jetbrains/gpt-6-luna` turned every tool continuation into `[400]: Invalid parameter: messages with role 'tool' must be a response to a preceeding message with 'tool_calls'.` — surfaced ~15s in, only after a turn that had issued tools.
+- **Root cause** — two paths in `open-sse/translator/request/openai-responses.js` produced an assistant message without usable `tool_calls`, and tool results were emitted unconditionally:
+  - a Responses item that is a hosted/nameless call (`name` empty — Codex `request_user_input`, `web_search`, `image_generation`) creates the buffered assistant shell, then `continue`s before pushing any tool_call, leaving `tool_calls: []`;
+  - a `function_call_output` whose parent `function_call` was pruned by client-side compaction still became a bare `role:"tool"` message.
+  Both shapes are invalid for strict chat-completions validators, which require every `role:"tool"` message to answer an id advertised in the immediately preceding assistant `tool_calls`.
+- **Fix** — `open-sse/translator/request/openai-responses.js`:
+  - new `flushAssistant()`: the buffered assistant turn is only pushed when it carries at least one real tool_call; an empty `tool_calls` shell is dropped (or the key deleted when the turn still has content), so no phantom parent is emitted.
+  - new `repairOrphanToolResults()`: walks the assembled messages, tracks the live tool_call ids per assistant turn, and flattens any unmatched `role:"tool"` entry into a `user` message (`Tool output (<call_id>): …`) instead of dropping the data — the conversation keeps working after compaction instead of 400-ing.
+- **Verified** — translator probe (`/tmp/probe_tool.mjs`, 4 shapes: nameless call, valid pair, orphan output, two-calls-one-output): `VIOLATIONS: none` in all, valid `assistant(1) → tool` ordering preserved. `next build` exit 0, `xrouter.service` active on `:20129`, live `POST /v1/responses` on `jetbrains/gpt-6-luna` → **HTTP 200** for both the orphan/nameless payload (answer `Merah`) and the normal tool round-trip (`200`, 1.25s).
+
+### Bug Fix — Share Monitor: Scope Usage History & Latency by `lastResetAt`
+
+- **Symptom** — after an API key's usage was reset (`lastResetAt`), `/share/[token]` continued aggregating historical `usageHistory` and `requestDetails` latency entries from before the reset.
+- **Root cause** — `collect()` in `src/app/share/[token]/page.js` queried `usageHistory` and `requestDetails` filtered only by `apiKey` without checking `keyRow.lastResetAt`.
+- **Fix** — `src/app/share/[token]/page.js`: parsed `keyRow.lastResetAt` into `resetAt` ISO timestamp and added `AND timestamp >= ?` to all `usageHistory` and `requestDetails` latency queries when `resetAt` is present.
+
+### Bug Fix — Share Monitor: Block `/share/[token]` When API Key Is Disabled
+
+- **Symptom** — a `/share/[token]` link remained accessible and continued serving usage metrics even after its underlying API key was disabled (`isActive = false`) in the dashboard.
+- **Root cause** — `SharePage` in `src/app/share/[token]/page.js` only validated `getShareToken(token)` and fetched `getApiKeyById(share.apiKeyId)` without checking `!key || !key.isActive`.
+- **Fix** — `src/app/share/[token]/page.js`: extracted `UnavailableState`, returned `"Link unavailable"` when `!key`, and blocked access with `"Apikey is disabled"` before `collect()` / `touchShareToken()` when `!key.isActive`.
+- **Verified** — `npx next build` + `node scripts/copy-standalone-assets.mjs` (exit 0, 161/161 static pages).
+
+### Feature — Share Monitor: Token Quota & Rate Limit Counter
+
+- **Added Token Quota section on `/share/[token]`** (`src/app/share/[token]/page.js`) — displays `usedTokens` against configured `tokenLimit` with remaining tokens, percentage used, progress bar (`bg-danger` at `>= 95%`), reset interval (`resetInterval`), and configured `rpmLimit` / `tpmLimit` when set. Keys without a cap (`tokenLimit <= 0`) show `usedTokens` with `unlimited`.
+- **Verified** — `npx next build` (Turbopack) + `node scripts/copy-standalone-assets.mjs` (exit 0, 161/161 static pages).
+
+### Bug Fix — Auth: Enforce Provider Prefix in `allowedModels` Gate & `/v1/models` Listing
+
+- **Symptom** — a key restricted to a provider-qualified model (e.g. `fp/deepseek-v4.1-flash`) also exposed and admitted models from other providers sharing the same bare model name (e.g. `other/deepseek-v4.1-flash`) in both `GET /v1/models` and `validateApiKey()`.
+- **Root cause** — `matchesAllowedModels()` in `src/lib/db/repos/allowedModels.js` stripped the `provider/` prefix (`reqBare` / `allowedBare`) before comparing, so any matching bare model name bypassed provider-prefix scoping.
+- **Fix** — `src/lib/db/repos/allowedModels.js`: removed `reqBare` / `allowedBare` prefix stripping from `matchesAllowedModels()` so exact, `prefix*`, and `*suffix` patterns match against the full model string (including provider prefix) case-insensitively, aligning with `buildAllowedModelsSql()`.
+- **Verified** — `allowedModelsSqlSelfCheck.mjs` (11/11), `allowedModelsReconcileSelfCheck.mjs` (15/15), prefix probe (`fp/deepseek-v4.1-flash`, `fp/*`, `*/deepseek-v4.1-flash`), and `npx next build` + `copy-standalone-assets.mjs` (exit 0).
+
+### Bug Fix — Translator: Responses-only params leaked into Chat Completions → `[400] Unknown parameter: 'text'`
+
+- **Symptom** — every turn from a Responses-API client (Codex / Droid / Grok CLI) against a strict upstream died with `[400] Unknown parameter: 'text'.` — seen repeatedly on `jetbrains/gpt-6-luna` (`FMT: openai-responses→openai`, `STREAM`, `2 MSG` and `6 MSG · 3 TOOL`, tiap `THINK:medium/low`). Refresh token sukses, error identik, jadi bukan kredensial.
+- **Root cause** — `open-sse/translator/request/openai-responses.js` hanya membuang `input`, `instructions`, `include`, `prompt_cache_key`, `store`, `reasoning`, `client_metadata`, `max_output_tokens`. Field Responses-only `text` (`{"format":{"type":"text"},"verbosity":"medium"}`), `truncation`, dan `previous_response_id` lolos mentah ke body upstream. `open-sse/executors/jetbrains.js` punya daftar buang sendiri (`top_p`, `logprobs`, `stop`, `modalities`, `audio`, `metadata`) tapi juga tidak memuat ketiganya. JetBrains (dan validator ketat lain: Groq, Mistral, Cerebras) menolak key tak dikenal, bukan mengabaikannya.
+- **Fix** —
+  - `open-sse/translator/request/openai-responses.js`: envelope `text` di-salvage dulu — `format.type === "json_schema"` dipetakan ke `response_format.json_schema` (name + schema + strict), `json_object` ke `response_format: {type:"json_object"}` — lalu key-nya dibuang. Ikut dibuang: `truncation`, `previous_response_id`, `conversation`, `background`, `max_tool_calls`, `context_management`, `prompt`.
+  - `open-sse/executors/jetbrains.js`: sabuk pengaman lapis dua — `text`, `truncation`, `previous_response_id` dihapus juga di executor, buat jalur yang tidak lewat translator.
+- **Verified** — probe `translateRequest` + `JetBrainsExecutor`: payload akhir bersih (`ILLEGAL: none`), `text` hilang, `json_schema` tetap ke-map ke `response_format`. `next build` exit 0, `xrouter.service` restart, lalu live smoke lewat `POST /v1/responses` pada `jetbrains/gpt-6-luna`: stream teks `200 PONG` (in 22 / out 5 token) dan stream tool-call `200` (`function_call` → `shell` + `function_call_arguments.delta` terbentuk normal), dengan `text` + `truncation` + `previous_response_id` tetap dikirim klien. `vitest` 19/19 pass di suite responses.
+
+### Feature — Provider: GPT.me (keyless Luna / Terra) (#58)
+
+- **New provider `gptme`** (aliases `gm`, `gpt-me`, `gptme-web`) — the gpt.me web chat answers anonymous callers, so this is a `free`/`noAuth` provider with no cookie, bearer or client signature to manage. Sourced from `https://gpt.me/assets/chat/{chat,core,tool}.js`.
+- **Wire format** — `POST https://gpt.me/api/chat {"model","role","messages"}`. The system prompt is a top-level `role` string (the server prepends its own product prompt), so system/developer messages are folded into `role` and `messages` carries only the user/assistant transcript. Images pass through as `image_url` parts.
+- **Models** — `gpt-6-luna` (1M) and `gpt-6-1-terra` (1M, thinking). `gpt-6-sol` is advertised on the site but answers `403 model_locked` to the web chat, so it is refused with a clear 403 instead of burning a request.
+- **Allowance handling** — 5 messages per egress IP per UTC day, +5 once via `POST ?unlock=1`, then `429 {"error":{"code":"limit"}}`. The executor unlocks the bonus once and retries the same turn; a per-minute `{"error":{"code":"rate"}}` is reported as a retryable 429. Per-IP capacity means rotation belongs to the proxy pool (`gptme` in provider strategies).
+- **Tool calling** — no native function calling upstream, so `tools`/`tool_choice` are rendered into the `role` text and the reply's fenced `tool_call` block is parsed back into standard `tool_calls` via `webCookieToolBridge.js` (buffered per turn, so a call is never half-emitted).
+- **Verified** — `tests/unit/gptme-provider.test.js` (16 cases: registry/catalogue wiring, alias routing, payload flattening, SSE filtering, tool bridging, unlock retry, locked model) and opt-in live smoke `tests/unit/gptme-live.smoke.test.js` against the real endpoint through a proxy (`200`, text + tool call).
+
+### Bug Fix — Routing: Hold Billing-Exhausted (`402`) Connections Out of Rotation (#57)
+
+- **Symptom** — `402` billing/credit-exhausted errors are a whole-account condition, yet connections kept getting re-selected under other models and hitting `402` repeatedly.
+- **Root cause** — `open-sse/config/errorConfig.js` gave `402` only the short 2-minute `long` cooldown, and `src/sse/services/auth.js` (`markAccountUnavailable`) locked only the single model that returned `402` instead of the entire connection.
+- **Fix** —
+  - `open-sse/config/errorConfig.js`: added `COOLDOWN.billing` (`24h`) and applied it to the `402` rule.
+  - `src/sse/services/auth.js`: `markAccountUnavailable()` now sets `modelLock___all` (account-wide lock) on `402`. Self-healing is preserved: the first successful call (`clearAccountError`) clears the account-wide lock and resets the connection to active once credits are refilled.
+
+### Bug Fix — API / Cerebras: Sanitize Unsupported Image Parts & Repair Pruned Tool Sequences (#56)
+
+- **Symptom** — Cerebras returned `400 invalid_multimodal_input` when any message contained an unsupported image MIME type (e.g. `image/gif`), and `400 wrong_api_format` when RTK context pruning cut history at an orphan `role: "tool"` message without its preceding `tool_calls` assistant turn.
+- **Root cause** — `default.js` passed all `image_url` data URIs verbatim regardless of provider format support, and `rtk/contextPruning.js` sliced message tails without repairing broken `tool_calls`/`tool` pairs.
+- **Fix** —
+  - `open-sse/providers/registry/cerebras.js`: declared `quirks.imageFormats = ["png", "jpeg", "jpg", "webp"]` and `quirks.strictToolSequence = true`.
+  - `open-sse/executors/default.js`: added `sanitizeImageParts()` to replace unsupported data-URI image parts with a short text note (no-op for string content or providers without the quirk), and enforced `strictToolSequence`.
+  - `open-sse/utils/toolSequence.js` & `open-sse/rtk/contextPruning.js`: added idempotent `repairToolSequence()` to convert orphan `tool` messages into `user` turns and synthesize missing tool results for unanswered `tool_calls` across both `messages` and `responses` inputs.
+
+### Bug Fix — Auth: entitlement 403 treated as an expired token → 5-12s hang before "provider failed after retries"
+
+- **Symptom** — any request to a model the account is not entitled to (e.g. freepi `kimi-k3.1-pro`, `gpt-6.2-astra`, `gemini-4-neon`, `uncensored-1.2`) hung 5-12s and then returned `provider failed after retries`, indistinguishable from an upstream outage. Measured in the live log: 5023ms, 11339ms, 12125ms, 12907ms for four consecutive 403s.
+- **Root cause** — `open-sse/handlers/chatCore.js` treated every `401`/`403` as an auth failure and ran `refreshWithRetry(..., 3)`. Entitlement answers (`model_requires_credits`, `insufficient_quota`, `image_input_not_allowed`, `ads_required`, `permission`, `quota`, `credit`, `billing`, `policy`) carry the same `403` status, so three refresh attempts ran against a perfectly valid token and the real error only surfaced after they failed.
+- **Fix** — `open-sse/handlers/chatCore.js`: a `403` is now peeked via `isNonAuthForbidden()` (cloned body, 256 KB cap) before the refresh path. Entitlement/policy `403`s skip the refresh and pass the upstream error through immediately; `401`s and genuine auth `403`s keep refreshing as before. Fail-open: an unreadable body falls back to the previous behaviour.
+- **Verified** — post-deploy, same key: `fp/kimi-k3.1-pro` `403` in 1.10s (was 11.34s), `fp/uncensored-1.2` `403` in 1.39s (was 12.91s), `fp/deepseek-v4.1-flash` `200` 2.59s, `fp/particle` and `fp/glm-5.3-flash` `200`, 110k-token + 20-tool stream `200` in 3.85s, zero `refresh failed` lines after restart.
+
+# v0.1.4 (2026-12-03)
+
+### Bug Fix — Streaming: `createDsmlScrubber()` stripped trailing `\n` from SSE frames
+
+- **Symptom** — streaming requests (e.g. `fp/glm-5.3-flash` in Arena / OpenAI SSE clients) appeared `empty` (`in 0 out 0 total 0`) even though the server logged `HTTP 200` with generated tokens (`OUT 86`).
+- **Root cause** — `createDsmlScrubber()` in `open-sse/utils/dsmlToolCalls.js` split each chunk on `\n`, popped the trailing `""` from single-frame chunks (`"data: {...}\n"`), and rejoined with `.join("\n")`, which dropped the trailing newline. All SSE frames arrived concatenated on one line (`data: {...}data: {...}data: [DONE]`), causing line-based SSE parsers to fail `JSON.parse` silently.
+- **Fix** —
+  - `open-sse/utils/dsmlToolCalls.js`: updated `createDsmlScrubber()` to slice strictly at `lastIndexOf("\n")`, preserve trailing newlines on complete frames, hold incomplete lines in `lineCarry` until `\n` or `flush()`, and isolate `contentCarry` from raw SSE framing.
+  - `tests/unit/dsml-scrubber.test.js`: added unit tests covering per-frame `\n` preservation, split-chunk buffering, and DSML markup scrubbing.
+- **Verified** — `node --test tests/unit/dsml-scrubber.test.js` (3/3 pass), `npx next build` + `copy-standalone-assets.mjs`, and live `POST /v1/chat/completions` stream on `fp/glm-5.3-flash` (`200`, 42 SSE lines, non-empty `content` + `usage`).
+
+### Bug Fix — Deploy: standalone build ships without `open-sse/rtk` → AuthGuard fail-closed 503
+
+- **Symptom** — a build that compiled cleanly answered `503` on every route after the swap. The first deploy of this release failed this way and was rolled back to `01b46a8`.
+- **Root cause** — `src/lib/db/repos/promptInjectionRepo.js` imports the repo-local engine by alias (`open-sse/rtk/refusalShield.js`, plus dynamic `await import("open-sse/rtk/kernelPrompt.js")`). Next file-tracing only follows what webpack resolved, so those files never landed in `.next/standalone/open-sse/`. `AuthGuard` loads the prompt-injection repo at startup, threw `ERR_MODULE_NOT_FOUND`, failed closed, and the gateway went dark while the build itself reported success.
+- **Fix** —
+  - `next.config.mjs`: added `outputFileTracingIncludes` (`./open-sse/**/*`, `./src/lib/db/**/*`) so the alias-imported engine source is pinned into the standalone trace.
+  - `scripts/copy-standalone-assets.mjs`: copies the full `open-sse` source tree into standalone (skipping `node_modules`/`.old`/`.cache`) instead of a single hand-picked file, so new dynamic imports can never silently break a deploy again.
+  - `scripts/safe-deploy.sh`: the chat smoke test now probes `${XR_PORT:-20129}` instead of hardcoded `20128` (the 9Router port) — the old probe could read another service's `200` while this build was serving `503`s.
+  - `scripts/safe-deploy.sh`: the smoke key now falls back to any active key in the live DB when `/root/.hermes/cache/scratch/freepi_key` is absent — a missing key file used to downgrade every deploy to `skipping chat smoke test`, which is how the 503 shipped in the first place.
+- **Verified** — post-deploy: `systemctl is-active xrouter` = active, `/api/health` = `200`, `standalone/open-sse/rtk/*` present, live `POST /v1/chat/completions` on `fp/deepseek-v4.1-flash` returned `200` with content `OK` (non-stream).
+
+### Chore — Provider list: drop `autoclaw`
+
+- Removed the unused `autoclaw` provider connection (and its 419 `usageHistory` rows) from the live DB; no `autoclaw` code exists in the tree, so nothing shipped. Rollback copy: `/opt/xrouter-data/db/data.sqlite.bak-autoclaw-*`.
+
+### Bug Fix — FreePI / DeepSeek: DSML tool-call markup leaking into assistant text
+
+- **Symptom** — `fp/deepseek-v4.1-flash` (and other DeepSeek-family models behind FreePI) sometimes emitted raw internal tool-call markup such as `<|DSML|tool_calls>` / `<|DSML|invoke name="get_weather">` inside `content`. The client then rendered protocol tags as visible text. This only happened when the model decided to call a tool but the request carried **no tool schema**, so the markup had nothing to bind to and spilled into prose. Requests that did send `tools` were unaffected (the bridge already parsed those into real `tool_calls`).
+- **Root cause** — `open-sse/utils/dsmlToolCalls.js` only exported a parser used when the caller wanted tool calls; there was no path that cleaned markup out of ordinary assistant text, and the streaming pipeline never saw a scrubber.
+- **Fix** —
+  - `open-sse/utils/dsmlToolCalls.js`: added `stripDsmlMarkup()` (drops `<|DSML|…>` / leftover `invoke`/`parameter`/`tool_calls` tags, collapses leftover blank lines, fail-open when the text holds no markup) and `createDsmlScrubber()` (SSE transform that rewrites `delta.content` / `message.content`, holds back a partial `<` opening marker across chunk boundaries so a tag split mid-frame never reaches the client, cheap no-op on frames without markup).
+  - `open-sse/handlers/chatCore/streamingHandler.js`: pipe every chat stream through the DSML scrubber (before the guardrail masker).
+  - `open-sse/handlers/chatCore/nonStreamingHandler.js`: strip leaked markup from `message.content` on the JSON path.
+  - `open-sse/executors/freepi.js`: import the helpers so the FreePI executor keeps them in the same module graph.
+- **Verified** — live probes against `fp/deepseek-v4.1-flash` (stream + non-stream, with and without tools): no `DSML` tags in raw SSE or assembled content; ordinary prompts (`2+2`, Tokyo weather without tools) return clean prose; service `active`, `/v1/models` still lists the full catalogue.
+
+# v0.1.3 (2026-12-02)
+
+### Bug Fix — Docker Runtime: Copy `jose` and `bcryptjs` into Standalone Image
+
+- **Symptom** — containers built from `Dockerfile` started `custom-server.js` but returned HTTP `503 {"error":"Auth guard unavailable"}` with `[AuthGuard] load failed: Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'jose' imported from /app/src/lib/auth/dashboardSession.js`.
+- **Root cause** — Next.js standalone output tracing omitted `jose` and `bcryptjs` required at runtime by the ESM AuthGuard hook (`scripts/auth-guard-hooks.mjs`).
+- **Fix** — `Dockerfile`: added `COPY --from=builder` rules for `node_modules/jose` and `node_modules/bcryptjs` into the final runtime stage.
+- **Verified by** — Northflank Docker build (`kaniko`) and live HTTP probes (`GET /` → `307 /dashboard`, `GET /v1/models` → `401`).
+
+### Enhancement — UI: Provider Cards, Sidebar Layout & Dark Theme Surfaces (#50 + Local Polish)
+
+- **UI Polish (#50)** —
+  - `src/app/(dashboard)/dashboard/providers/page.js`, `src/app/globals.css`, `src/shared/components/*`: polished provider card spacing/heights (`min-h-[110px]`), refined off-state toggle visibility, unified corner radius scale across components, enlarged sidebar text, and improved dark/ember surface contrast.
+  - `next.config.mjs`: updated dev watcher ignore pattern to `.next[^/]*` and moved dev indicator to bottom-right so sidebar footer controls remain clickable.
+- **Provider Card Active Indicator Restoration** —
+  - `src/app/(dashboard)/dashboard/providers/page.js`: restored the `2px` top accent hairline & glow following the active theme palette (`bg-primary` / `var(--color-primary)`) on active `ProviderCard`s (`!allDisabled && (connected > 0 || isNoAuth)`) and kept the enable/disable `Toggle` switch always visible.
+
+### Bug Fix — CredentialVault: Portable DB Backup/Restore, Auto-Quarantine & Summary Logging
+
+- **Symptom** — restoring a DB backup onto another machine or after an OS/container rebuild triggered repeated `[CredentialVault] Failed to unseal credential: Unsupported state or unable to authenticate data` errors and left broken connections active.
+- **Root cause** — `exportDb()` exported raw `enc:v1:...` ciphertexts bound to the source machine's `machineIdSync()`, `importDb()` / `importDbProgressive()` wrote them without re-sealing or checking decryptability, and `unsealCredential()` logged on every read without quarantining unrecoverable connections.
+- **Fix** —
+  - `src/lib/vault/credentialVault.js`: added `tryUnsealCredential(stored, options)` with `{ silent }` support and deduplicated error logging (`failedUnsealLogCache`).
+  - `src/lib/db/repos/connectionsRepo.js`: consolidated lazy credential getters via `defineLazyCredentialField()`; on unseal failure, persists `isActive = 0`, `needsReauth = true`, and `testStatus = "needs_reauth"` to SQLite, invalidates router snapshot, and emits a single batched summary warning.
+  - `src/lib/db/index.js`: unseals `providerConnections` credentials in `exportDb()`, re-seals plaintext credentials for the target machine in `importDb()` / `importDbProgressive()`, and marks unrecoverable foreign `enc:v1:...` rows as `needs_reauth`.
+
+### Bug Fix — Database Import: Preserve Poll Token & Prevent Mid-Import 401 "Invalid password"
+
+- **Symptom** — importing a DB backup with a valid password showed an `"Invalid password"` error notification even though the import succeeded in the background.
+- **Root cause** — `POST /api/settings/database/jobs` omitted `pollToken` from its `202` response (causing the dashboard to fall back to `x-9r-password` polling while `importDbProgressive()` overwrote `settings`), and `importJobs.js` cleared `pollTokenHash = null` before `configureTelegramBackup()` and `status = "done"`.
+- **Fix** —
+  - `src/app/api/settings/database/jobs/route.js`: included `pollToken: job.pollToken` in the `202` JSON response.
+  - `src/lib/db/importJobs.js`, `src/app/api/settings/database/jobs/[jobId]/route.js`, `src/app/api/settings/database/route.js`, `src/app/(dashboard)/dashboard/profile/page.js`: retained `pollTokenHash` for the job TTL and surfaced `unrecoverableConnections` / `warning` in import responses and dashboard status.
+- **Verified by** — `tests/unit/credential-vault.test.js` (7/7 passed), `tests/unit/import-job-poll-token.test.js` (5/5 passed), and Next.js Turbopack production build.
+
+# v0.1.2 (2026-12-01)
+
+### Bug Fix — Dashboard Chat: Add `/api/dashboard/chat/completions` Route
+
+- **Symptom** — sending messages from `/dashboard/basic-chat` failed because `/api/dashboard/chat/completions` did not exist.
+- **Fix** —
+  - `src/app/api/dashboard/chat/completions/route.js`: added authenticated dashboard completions bridge forwarding to `handleChat` with `{ dashboardSession: true }`; rejects unauthenticated and `apikey`-scoped sessions (`401`).
+  - `src/sse/handlers/chat.js`: bypasses `requireApiKey` only when invoked internally with `options.dashboardSession`.
+- **Verified by** — `tests/unit/dashboard-chat-route.test.js` (6/6 passed) and unauthenticated HTTP probe (`401 Unauthorized`).
+
+### Enhancement — Custom Provider Catalogs, Prefix Guard & Cookie Tool Calling
+
+- **Fix** —
+  - `src/lib/compatibleProviderModels.js` & `src/app/api/usage/available-models/route.js`: unified OpenAI/Anthropic-compatible `/models` discovery and exposed live custom provider catalogs in Usage Analytics.
+  - `src/shared/utils/providerPrefix.js`, `src/app/api/provider-nodes/route.js`, `src/app/api/provider-nodes/[id]/route.js`: prevented custom node prefixes from colliding with reserved built-in provider IDs/aliases while preserving SSRF and dead-route guards.
+  - `open-sse/providers/registry/deepseek-web.js` & `gemini-web.js`: routed web-cookie transport through canonical `"openai"` format for tool-calling support (`tests/unit/web-cookie-tool-calling.test.js` 8/8 passed).
+  - `src/lib/auth/permissionPaths.js`: allowed `manageApiKeys` sessions read-only access to `/api/providers`, `/api/provider-nodes`, and `/api/providers/[id]/models` (`permissionPathsSelfCheck.mjs` passed).
+  - `src/app/(dashboard)/dashboard/providers/components/AddCompatibleModal.js`: removed duplicate `submitError` state declaration.
+
+# v0.1.1 (2026-11-30)
+
+### Refactor — OpenCode Free: Align Provider Registry & Backend Executor with 9router Decolua & Preserve Dynamic Green FREE Badges
+
+- **Symptom** — navigating to `/dashboard/providers/opencode` rendered an empty connection state instead of the no-auth proxy card, and test requests suffered from 429/502 errors due to non-canonical `/inference/openai/v1` endpoint paths and unmetered model deviations in the local registry.
+- **Root cause** — root-level `category: "free"` and `noAuth: true` had been omitted from the provider registry in XRouter, causing `FREE_PROVIDERS["opencode"]` to evaluate to undefined; the backend executor had deviated from the official Zen v1 API endpoints; and the live model catalog had lost its upstream `https://opencode.ai/zen/v1/models` alignment.
+- **Fix** —
+  - `open-sse/providers/registry/opencode.js`: restored 9router Decolua upstream baseline (`category: "free"`, `noAuth: true`, `x-opencode-client: "desktop"`, `reasoningInject: { scope: "all" }`, and `modelsFetcher: https://opencode.ai/zen/v1/models`).
+  - `open-sse/executors/opencode.js`: reverted backend executor to canonical `/inference/v1/` routing (`responses`, `messages`, `chat/completions`) with clean session management and exported helper utilities (`hasValidOpencodeVersion`, `generateRequestId`, `translateSessionId`, `generateSessionId`).
+  - `src/app/(dashboard)/dashboard/providers/[id]/page.js`: enhanced dynamic `isFree` badge calculation so custom models ending with `-free` (e.g. `oc/beam-free`) and models on `isFreeNoAuth` providers reliably trigger the green `FREE` badge on `ModelRow.js`.
+- **Verified by** — Next.js Turbopack production build (`cmd.exe /c npx next build`), standalone asset synchronization (`node scripts/copy-standalone-assets.mjs`), clean daemon launch, and live HTTP API verification.
+
+# v0.1.1 (2026-11-29)
+
+### Bug Fix — Deploy: Post-Deploy Chat Path Smoke Test and Failure Rollback Guard (#47)
+
+- **Symptom** — a build could succeed cleanly with exit code 0 yet fail at runtime if a renamed or unexported reference slipped through (e.g., `ReferenceError: callerFingerprint is not defined`, serving HTTP 500 on every completion request until manual rollback).
+- **Root cause** — compilation checks did not exercise the live runtime HTTP request path post-restart.
+- **Fix** — `scripts/safe-deploy.sh`:
+  - Added an automated post-restart smoke test using `XR_SMOKE_KEY_FILE` (default `/root/.hermes/cache/scratch/freepi_key`).
+  - Sends a live completion request to `http://127.0.0.1:20128/api/v1/chat/completions`.
+  - If the response is not HTTP 200, the deploy script immediately aborts loudly and prints the rollback command.
+- **Verified by** — live deployment verification and simulated non-200 failure rollback triggers.
+
+### Bug Fix — FreePI: Multi-Thread Caller Sticky Identification & Persistent Pinning (#46)
+
+- **Symptom** — the initial fallback sticky mechanism remembered only a single account per caller API key, causing concurrent sessions (e.g. two Codex windows sharing an API key) to fight over the same account. Furthermore, rewritten keys were not persisted, forcing every compaction turn to re-evaluate.
+- **Root cause** — 1-to-1 key-to-account mapping without session hash differentiation and absence of persistent DB pins for rewritten keys.
+- **Fix** — `open-sse/services/callerSticky.js` & `src/sse/services/auth.js`:
+  - Created dedicated `callerSticky` module tracking up to 4 concurrent threads per caller API key, identified by the hash of the last served message.
+  - Only reuses an account if message hashes match or if the caller has exactly one active thread.
+  - Automatically writes the database affinity pin for rewritten keys upon resolution, ensuring thread stickiness survives server restarts.
+  - Exported `callerFingerprint` from `callerSticky.js` to eliminate runtime reference errors.
+- **Verified by** — 12 unit tests covering thread matching, compaction with single thread, multi-thread isolation, array-style message history, and fingerprint stability.
+
+### Bug Fix — Deploy: NVM & Local NPM Resolution Under Non-Login Shells (#45)
+
+- **Symptom** — running deployments via background nohup or non-interactive shells failed with `./scripts/safe-deploy.sh: line 13: npm: command not found` before modifying any files.
+- **Root cause** — non-login shells did not source user profile files, leaving NVM binary paths absent from `PATH`.
+- **Fix** — `scripts/safe-deploy.sh`: explicitly resolves and sources NVM environment paths and local Node/npm binaries.
+- **Verified by** — headless deployment script execution in non-login environments.
+
+### Bug Fix — FreePI: Thread Retention Across Client Compaction and Rewrite (#44)
+
+- **Symptom** — when client agents (e.g. Codex) compact long conversations, the initial user message is replaced by a summary and synthetic environment blocks are re-rendered. As a result, `deriveConversationKey` generated a completely new key, missing the existing affinity pin and falling through to least-loaded routing onto a different account, triggering the upstream 403/200 policy violation.
+- **Root cause** — key derivation included unstable prelude blocks and system instructions that mutated across compaction turns.
+- **Fix** —
+  - `open-sse/services/conversationAffinity.js`: excluded system prompts and synthetic environment prelude blocks (`<environment_context>`, `<user_instructions>`, `<permissions>`, `<repo_state>`) from conversation key hashing.
+  - Retained fallback account stickiness by remembering the last-serving account ID for active API keys to absorb compaction pin misses.
+- **Verified by** — multi-turn live testing with mutated system prompt and summarized history maintaining account continuity (`8d81ada0`) with 200 OK responses in 2.16s.
+
+### Chore — Deploy: Zero-Downtime Staging Dist Build (`.next-new`) (#42)
+
+- **Symptom** — during production builds, Next.js wrote directly into `.next` while the server was actively serving traffic, resulting in transient `500 InvariantError: The client reference manifest for route "/dashboard/console-log" does not exist` errors during the 2-minute build window.
+- **Root cause** — in-place Turbopack compilation overwriting active runtime manifests.
+- **Fix** — `scripts/safe-deploy.sh`: compiles into `.next-new` (staging dist via `NEXT_DIST_DIR`), validates `BUILD_ID` and standalone directory integrity, then atomically swaps `.next-new` into `.next` before daemon restart.
+- **Verified by** — zero InvariantErrors observed during build cycles and successful atomic rollback capability.
+
+### Bug Fix — FreePI: Reasoning-Aware Stream Peek & Upstream Inactivity Timeout Guard (#43)
+
+- **Symptom** — the stream peek mechanism stalled on reasoning-first models (like `particle`), waiting for text content until up to 8 KB of reasoning tokens buffered (increasing TTFB to 1.29s). Furthermore, `reader.read()` lacked a timeout, causing requests to hang indefinitely if upstream sent initial HTTP headers and then stopped sending data.
+- **Root cause** — peek condition only checked text delta instead of any delta, and absence of an initial socket read deadline.
+- **Fix** — `open-sse/executors/freepi.js`:
+  - Updated peek to immediately unblock on any non-empty delta (including `reasoning_content`), dropping TTFB from 1.29s to 0.79s.
+  - Armed the stream peek read with a 15-second timeout, falling back gracefully to the replay pump if upstream stalls.
+- **Verified by** — TTFB latency benchmarks and stream reader timeout unit assertions.
+
+# v0.1.1 (2026-11-28)
+
+### Bug Fix — FreePI: Intercept In-Stream Policy Refusal ("This conversation belongs to another free-pi account") in 200 Responses (#40)
+
+- **Symptom** — when a conversation belonged to another account, upstream did not only return HTTP 403; it also returned HTTP 200 with the policy warning (`"This conversation belongs to another free-pi account. Sharing or rotating accounts isn't allowed..."`) as plain assistant reply text. Streaming clients rendered this as model output and repeated it every turn, while the gateway treated it as a successful turn (`status: 200`, usage `ok`), bypassing the account fallback path.
+- **Root cause** — upstream returned policy rejections as a 200 OK stream payload instead of an HTTP-level error status code.
+- **Fix** — `open-sse/executors/freepi.js`:
+  - Implemented an initial stream peek (bounded at 8 KB, stopping as soon as non-policy content arrives).
+  - If the account mismatch sentence is detected, intercepts the stream and synthesizes the standard FreePI 403 error recognized by the gateway fallback mechanism (`retryOther: true`, no cooldown, no account lock).
+- **Verified by** — unit tests verifying detection logic, byte-exact replay of valid streams, and propagation into the retry pipeline.
+
+### Feature — FreePI: Upstream Catalog Synchronization (Three New Models) (#39)
+
+- **Overview** — synchronized the static registry with `https://api.freepi.ai/client-version` which introduced three new models.
+- **Details** — added `deepseek-v4.1-flash-abliterated`, `inkling-2-mini`, and `ultra-ultra-fast-credits` to `open-sse/providers/registry/freepi.js`, allowing requests for these models to route through the gateway instead of being rejected pre-flight.
+- **Verified by** — provider registry validation and catalog tests.
+
+### Bug Fix — JetBrains Executor: `content: null` Round-Trips and Unsupported-Parameter 400s
+
+- **Symptom** — coding agents pointed at `jetbrains/gpt-6-luna` died on the second turn of every tool loop with `[400]: Invalid value for 'content': expected a string, got null.` OpenCode additionally failed on its very first request with `Unsupported parameter: 'top_p'`, `Unsupported value: 'temperature' does not support 0.2 with this model`, and `Unsupported parameter: 'stop'`.
+- **Root cause** — the upstream `api.jetbrains.ai` OpenAI surface validates message and parameter schema far more strictly than OpenAI itself, while agent clients (T3 Code, OpenCode, any OpenAI-compatible harness) legitimately emit `assistant.content: null` alongside `tool_calls`, `role: "tool"` messages with `content: null`, and their own default sampling parameters. The executor passed the body through untouched, so a single null field — semantically identical to an empty string — killed an otherwise valid turn and burned a fallback cycle.
+- **Fix** — `open-sse/executors/jetbrains.js` (`transformRequest`):
+  - Every message `content` is normalised to a real string before the request leaves the router: `null`/`undefined` → `""`, missing key → `""`, non-string scalars coerced, and array content rebuilt by dropping null parts and replacing `{type: "text", text: null}` with `""`. `tool_calls`, `tool_call_id` and role ordering are left exactly as the client sent them.
+  - Parameters verified unsupported on this model are stripped instead of forwarded: `top_p`, `stop`, `logprobs`, `top_logprobs`, `modalities`, `audio`.
+  - `temperature` is dropped unless it is exactly the only accepted value (`1`); `metadata` is dropped unless `store === true`; `parallel_tool_calls` is dropped when the request carries no tools.
+  - Existing behaviour kept intact: `max_tokens` → `max_completion_tokens` with the 4096 floor, `stream_options.include_usage: true` on streaming, `reasoning_effort: "none"` when tools are present, and the 922K input ceiling guard.
+- **Verified by** — live probes against `http://127.0.0.1:20128` on `jetbrains/gpt-6-luna` after `next build` + service restart: OpenAI null-content tool round-trip **200**, assistant `content` key omitted **200**, OpenCode-style parameter bundle (`temperature 0.2` + `top_p` + `stop` + `metadata` + `parallel_tool_calls`) **200**, `parallel_tool_calls` without tools **200**, streaming null-content tool round-trip **200**, Anthropic `/v1/messages` `tool_use`/`tool_result` with `content: null` **200**, and a full loop returning `finish_reason: "stop"` with the tool's answer as final text. Pre-patch baseline reproduced the upstream 400 for the same payloads.
+
+### Feature — JetBrains AI (Grazie) Provider & `gpt-6-luna` (1.05M Context)
+
+- **Overview** — Integrated JetBrains AI (Grazie / Junie) as a first-class provider in XRouter under alias `jb` (also accepting `jetbrains`, `grazie`, `junie`), providing access to `gpt-6-luna` with a 1.05M token total context window and 922K tokens input capacity.
+- **Authentication & OAuth PKCE** —
+  - `src/lib/oauth/constants/oauth.js` & `src/lib/oauth/providers/jetbrains.js`: Implemented OAuth 2.0 PKCE flow (`client_id: "junie-cli"`, scope `offline_access openid jb-authn-service`).
+  - Upstream redirect whitelist enforces loopback on port `62345` with path `/`. Added dedicated proxy lifecycle handlers `startJetbrainsProxy` / `stopJetbrainsProxy` in `src/lib/oauth/utils/server.js`, routed via `/api/oauth/jetbrains/start-proxy` and polled in `OAuthModal.js`.
+  - Automated `postExchange` flow exchanges user ID token for Grazie-Lite license (`GZL`) and JWT at `https://api.jetbrains.ai/auth/jetbrains-jwt/license/obtain/grazie-lite`.
+  - Added instant dual-channel callback dispatch (`BroadcastChannel("oauth_callback")`, `window.opener.postMessage`, `localStorage`) via `renderJetbrainsSuccessPage` and handled `status: "done"` in `OAuthModal.js` to ensure the modal closes with zero latency when the popup completes.
+  - Sits on `globalThis.__jetbrainsOAuthRuntime` with 10-minute session TTL pruning to avoid memory accumulation from abandoned auth attempts.
+  - Registered `stopJetbrainsProxy` in `route.js` on `action === "stop-proxy"` for immediate socket cleanup upon modal cancellation.
+- **Runtime & Execution (`open-sse`)** —
+  - `open-sse/providers/registry/jetbrains.js`: Registered `jetbrains` provider with model `gpt-6-luna` (`category: "oauth"`, `hasOAuth: true`, `hasFree: true`).
+  - `open-sse/executors/jetbrains.js`: `JetBrainsExecutor` with transport to `https://api.jetbrains.ai/user/v5/llm/openai/v1/chat/completions`.
+  - Normalizes `max_tokens` into `max_completion_tokens` (minimum 4096 floor to safeguard reasoning token budgets).
+  - Injects `stream_options.include_usage: true` when streaming.
+  - Injects required headers: `Grazie-Agent`, `X-Forced-License-Free: "2"`, and `Grazie-Authenticate-JWT`.
+  - Pre-flight context guard enforces the 922,000 input tokens ceiling (~5.2M characters) and immediately returns a non-penalizing `400 invalid_request_error` without triggering connection backoff or locking.
+  - Empty stream resolution: Injects `reasoning_effort: "none"` on requests with tools to satisfy upstream JetBrains constraints against concurrent tool-use and active reasoning, and updated `hasValuableContent` in `streamHelpers.js` to safeguard usage SSE chunks.
+- **Quota & Usage** —
+  - `open-sse/services/usage/jetbrains.js`: Implemented `getJetBrainsUsage` query pipeline reading local daily token metrics (`usageDaily` and `usageHistory`) by connection ID, eliminating the "Usage API not implemented for jetbrains" error and updating live in `/dashboard/quota`.
+  - Added official Junie green SVG and PNG logos (`public/providers/jetbrains.svg`, `jetbrains.png`) integrated into `ProviderLimitCard.js` and `providerIcon.js`.
+- **Token Refresh & Hardening** —
+  - `open-sse/services/tokenRefresh/providers.js`: Implemented `refreshJetBrainsToken` with automatic Grazie JWT renewal.
+  - Armed all refresh and token-exchange fetch calls with `signal: AbortSignal.timeout(15000)` to guard against hung sockets, promise retention in `dedupRefresh`, lock deadlocks, and background scheduler stalls.
+  - `src/app/api/providers/[id]/test/testUtils.js`: Added `jetbrains` to `OAUTH_TEST_CONFIG` supporting one-click connection tests in the UI.
+- **Verified by** Next.js Turbopack build, asset replication, and live API completion tests on `http://localhost:20128/api/v1/chat/completions` (both non-streaming and streaming SSE chunks with tools).
+
+# v0.1.1 (2026-11-27)
+
+### Bug Fix — Providers UI: Prevent Removed Upstream Models From Keeping Stale `FREE` Badges
+
+- **Symptom** — after FreePI dropped `deepseek-v4-flash` from `https://api.freepi.ai/client-version` (reducing its live unlimited models from 4 to 3), XRouter still displayed `FREE` badges on 4 FreePI models in both the provider detail page and the model selector modal.
+- **Root cause** — `dashboard/providers/[id]/page.js` and `ModelSelectModal.js` only overrode `isFree` when a matching entry existed in the live suggested catalog (`liveModel !== undefined`); when an upstream model was removed altogether rather than flipped to `free: false`, the lookup returned `undefined` and fell back to the static registry flag (`isFree: true` in `open-sse/providers/registry/freepi.js`).
+- **Fix** —
+  - `src/app/(dashboard)/dashboard/providers/[id]/page.js`: when `suggestedModels` loads cleanly (`!suggestedModelsError && suggestedModels.length > 0`), any built-in model missing from the live list resolves `isFree` to `false` instead of falling back to `model.isFree`.
+  - `src/shared/components/ModelSelectModal.js`: when `freeCatalogModels[providerId]` has live entries and a hardcoded model is absent (`live === undefined`), explicitly resets `h.isFree = false`.
+- **Verified by** Next.js Turbopack production build (`npx next build` + `node scripts/copy-standalone-assets.mjs`) and live runtime check on port `20128`.
+
+### Bug Fix — Antigravity: Competing-Client System Fingerprints, 90s googleapis Keep-Alive, IDE 2.34.0
+
+- **Symptom** — generations against Antigravity return a bare `429 RESOURCE_EXHAUSTED` ("Quota Exhausted") within a few turns whenever the client system prompt carries Claude Code / Codex CLI harness text, and turns spaced more than ~4s apart pay a fresh TCP+TLS handshake (~100–200 ms) on every request.
+- **Root cause** — the backend fingerprints the `systemInstruction` text of competing agent harnesses (`You are Claude Code…`, `You are a coding agent running in the Codex CLI…`, the dual-use security-tools paragraph, the "pasted into the message by the user" warning) and treats a match as an unentitled client. Separately, `resolveKeepAliveTimeouts()` applied the 4s default to every host, tearing down Google Frontend sockets that HTTP/1.1 keeps open for minutes.
+- **Fix** —
+  - `open-sse/config/appConstants.js`: five new `ANTIGRAVITY_PROMPT_REWRITES` rules (case-insensitive regex) that reword those harness phrases into neutral text instead of deleting lines, plus the official 2.34.0 `ANTIGRAVITY_DEFAULT_SYSTEM` identity (`Antigravity Agent`, `<USER_REQUEST>` framing).
+  - `open-sse/executors/antigravity.js`: applies the rewrite table to every `systemInstruction.parts` entry during `transformRequest()`; parts that end up empty are dropped and the whole `systemInstruction` is removed when nothing is left.
+  - `open-sse/config/runtimeConfig.js`: `GOOGLE_KEEPALIVE_TIMEOUT_MS = 90_000` plus `isGoogleApisHost()`; `resolveKeepAliveTimeouts(targetUrl)` now returns 90s for `*.googleapis.com` (matching the Antigravity Go `IdleConnTimeout`) and the previous 4s everywhere else, with `FETCH_KEEPALIVE_TIMEOUT_MS` still overriding both.
+  - `open-sse/utils/proxyFetch.js`: `getDirectDispatcher(insecure, targetUrl)` threads the request URL into keep-alive resolution, so the dispatcher cache key includes the resolved timeout.
+  - `open-sse/translator/request/openai-to-gemini.js`: the `developer` role is treated as system, and multiple system messages accumulate into `systemInstruction.parts` instead of overwriting each other.
+  - `open-sse/providers/shared.js` and `src/mitm/antigravityIdeVersion.js`: spoofed IDE version 2.33.0 → **2.34.0** (user-agent `antigravity/hub/2.34.0 darwin/arm64`), so the MITM metadata rewrite and the runtime headers cannot disagree.
+- **Verified by** `tests/unit/antigravity-prompt-rejection.test.js` (rewrite table plus empty-part pruning) and `tests/unit/antigravity-billing-header-rewrite.test.js` (IDE version bump); both green across 9 changed files.
+
+### Bug Fix — FreePI: Upstream Client-Version Gate (`426`) and Self-Healing Header
+
+- **Symptom** — every FreePI request began failing with `426 upgrade_required: your free-pi-cli 0.6.25 is below the required minimum (0.6.28)`. The whole pool went dark while the accounts and tokens were still healthy.
+- **Root cause** — `open-sse/executors/freepi.js` hardcoded `CLI_VERSION = "0.6.25"` into `x-client-version`; the upstream raised its minimum to 0.6.28 (also the current npm `latest`), and a hardcoded literal cannot be lifted without a redeploy.
+- **Fix** —
+  - `open-sse/executors/freepi.js`: the version is now mutable (`cliVersion`, default `0.6.28`) and overridable with `FREEPI_CLI_VERSION` (upper case — the first cut camel-cased it and the override was dead, now guarded by a test). Exports `getFreePiCliVersion()` and `parseRequiredCliVersion()`.
+  - A `426` no longer fails the request: `parseRequiredCliVersion()` reads the minimum out of the body, `compareVersions()` lifts the header when the required version is newer, and the call retries once — the next upstream bump heals itself without a deploy.
+  - `open-sse/providers/registry/freepi.js` and `src/app/api/providers/[id]/test/testUtils.js` each carried their own `0.6.25` copy; both now share `FREEPI_CLI_VERSION || "0.6.28"`, so connection tests stop reporting dead accounts for a version the executor had already fixed.
+- **Verified by** `tests/unit/freepi-provider.test.js` (426 body parsing, header lift, override spelling) plus a live check: three `fp/particle` completions and one `fp/deepseek-v4.1-flash` request returned 200 with content, and the journal has no `426` since the deploy.
+
+### Performance — Connection Touch Throttling (`lastUsedAt` Write Churn)
+
+- **Symptom** — every routed request opened a SQLite transaction; measured end to end at 72.6 KB and 64 write syscalls per request once WAL churn was included, which is pure overhead on the hottest path of the gateway.
+- **Root cause** — `updateProviderConnection` persisted `lastUsedAt` on every request in the strategy branch **and** in the cache-affinity branch (the path a warm conversation actually takes). Least-loaded routing reads live queue depth, so `lastUsedAt` is telemetry, not routing input.
+- **Fix** — `src/sse/services/auth.js`: `touchConnection()` now throttles to one write per connection per `XR_CONNECTION_TOUCH_MS` (default 5000 ms, `0` disables throttling) and fires it fire-and-forget so the request path never waits. Round-robin deliberately keeps its per-request write because `consecutiveUseCount` is routing input. `perf(auth)` follow-up (`01e9fe51`) routes the cache-affinity branch through the same `touchConnection()` — it skips the `consecutiveUseCount` bump, since recency ordering only needs `lastUsedAt`.
+- **Verified by** `tests/unit/freepi-provider.test.js` (round-robin still counts, throttled path stops writing every turn).
+
+### Bug Fix — FreePI: Reasoning-Only Turns on a Small Output Budget
+
+- **Symptom** — 69 of 296 live requests (23%) returned `finish_reason=length` with an empty message and no content.
+- **Root cause** — particle always emits `reasoning_content` before any content, so a small `max_tokens` is consumed entirely by reasoning and the turn ends with nothing to show. Reproduced and bounded: `max_tokens` 30 and 60 produce empty replies, 120 is fine.
+- **Fix** — `open-sse/executors/freepi.js`: `FREEPI_MIN_MAX_TOKENS` (default 256, `0` disables) with `clampFreePiMaxTokens(body)` raises a too-small budget inside `transformRequest()` and logs the caller's original value — `[FREEPI] raised max_tokens 30 → 256 (reasoning would have consumed the budget)`. A floor is used instead of a retry: detecting an empty stream means buffering the whole response before replying, and a retry would double upstream usage on 23% of traffic.
+- **Verified by** the reproduction matrix (30/60/120) and the added assertions in `tests/unit/freepi-provider.test.js`.
+
+### Bug Fix — FreePI: Mid-Thread Account Rotation (`403 belongs to another free-pi account`)
+
+- **Symptom** — the next turn in a pinned thread failed with `403 This conversation belongs to another free-pi account. Sharing or rotating accounts isn't allowed; use one account per person.`, and the dashboard offered a round-robin strategy for a provider that pins conversations by design.
+- **Root cause** — three independent routes into rotation: the dashboard exposed round-robin for FreePI, a stored or API-written round-robin was honoured by the strategy branch, and the mid-conversation rotation guard failed the turn outright instead of walking to the account that owns the thread.
+- **Fix** —
+  - Dashboard (`dashboard/providers/[id]/page.js`, `providers/components/ConnectionsCard.js`): round-robin is no longer offered for FreePI (slot-aware/least-loaded is shown instead) and a stored round-robin renders as least-loaded so the select never blanks.
+  - `src/sse/services/auth.js`: a stored round-robin is absorbed for FreePI and resolved by queue depth, with a single warning per process instead of silently rewriting the operator's config.
+  - `open-sse/config/errorConfig.js`: the pin error becomes `{ provider: "freepi", text: "belongs to another free-pi account", cooldownMs: 0, lock: false, retryOther: true }` — fall back, cool nothing down, lock nothing; `accountFallback.js`, `streamingHandler.js`, `chat.js` and `conversationAffinity.js` propagate `retryOther` so other request-scoped FreePI refusals keep their normal handling.
+- **Verified by** `tests/unit/freepi-provider.test.js` — 48 passing, including the error rule (retryable, no cooldown, no account lock) and the strategy override.
+
 # v0.1.1 (2026-11-25)
 
 ### Features & Hardening — FreePI Arena Multi-Model Parallel Streaming & Watchdog
@@ -26,6 +562,7 @@
 - **Provider Dashboard UI & Strategy Selector**:
   - Added account pool status indicators (`idle`, `busy`, `rate_limited`, `needs_reauth`) and queue count meters to the FreePI provider management page.
   - Added interactive dispatch strategy selector: `fill-first`, `round-robin`, and `least-loaded` (slot-aware).
+  - The standalone pool card added in this wave was reverted again (`5958462e`, 141 lines across `dashboard/providers/[id]/page.js` and `ProvidersCard` siblings) — queue and account telemetry now stays in the connection list plus `GET /api/providers/freepi/stats`; only the strategy selector ships.
 - **Selection-Time Slot Reservation**:
   - Implemented `reserveFreePiSlot(token, ttlMs = 5000)` to mark accounts as reserved during connection selection, preventing race conditions where multiple parallel requests pick the same idle account before dispatch.
 - **Tunable Post-Stream Settling Delay**:

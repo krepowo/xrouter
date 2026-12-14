@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import os from "node:os";
 import { DefaultExecutor } from "./default.js";
 import { proxyAwareFetch } from "../utils/proxyFetch.js";
+import { stripDsmlMarkup, createDsmlScrubber } from "../utils/dsmlToolCalls.js";
 
 // The upstream rejects requests from old clients: 426 upgrade_required with
 // "your free-pi-cli 0.6.25 is below the required minimum (0.6.28)". 0.6.28 is the
@@ -41,8 +42,74 @@ const SETTLING_DELAY_MS = Math.min(
   2000,
   Math.max(0, SETTLING_ENV === undefined || SETTLING_ENV === "" ? 500 : Number(SETTLING_ENV) || 0),
 );
+const ABORT_SETTLING_ENV = process.env.FREEPI_ABORT_SETTLING_DELAY_MS;
+const ABORT_SETTLING_DELAY_MS = Math.min(
+  10000,
+  Math.max(0, ABORT_SETTLING_ENV === undefined || ABORT_SETTLING_ENV === "" ? 2500 : Number(ABORT_SETTLING_ENV) || 0),
+);
+const CONCURRENT_RETRY_DELAYS_MS = [2000, 3500, 6000];
+const CONCURRENT_RETRY_JITTER_MS = 350;
 const MAX_QUEUE_SIZE = 10;
+// Particle always writes reasoning_content before any content. With a small output
+// budget the reasoning eats the whole allowance and the turn ends with
+// finish_reason=length and an empty message (measured: 30-60 → empty, 120+ → fine;
+// 69 of 296 live requests, 23%, came back empty this way). Raising the budget is
+// the only fix that does not buffer the stream or duplicate the request.
+const MIN_MAX_TOKENS_ENV = process.env.FREEPI_MIN_MAX_TOKENS;
+export const FREEPI_MIN_MAX_TOKENS = Math.min(
+  4096,
+  Math.max(0, MIN_MAX_TOKENS_ENV === undefined || MIN_MAX_TOKENS_ENV === "" ? 256 : Number(MIN_MAX_TOKENS_ENV) || 0),
+);
+
+/**
+ * Raise a too-small output budget to the floor. Returns the body untouched when
+ * nothing needs to change, plus what the caller asked for so the raise is visible.
+ */
+export function clampFreePiMaxTokens(body, minOut = FREEPI_MIN_MAX_TOKENS) {
+  if (!minOut || !body || typeof body !== "object") return { body, raisedFrom: null };
+  const key = typeof body.max_tokens === "number"
+    ? "max_tokens"
+    : typeof body.max_completion_tokens === "number"
+      ? "max_completion_tokens"
+      : null;
+  if (!key) return { body, raisedFrom: null };
+  const requested = body[key];
+  if (!Number.isFinite(requested) || requested <= 0 || requested >= minOut) {
+    return { body, raisedFrom: null };
+  }
+  return { body: { ...body, [key]: minOut }, raisedFrom: requested };
+}
 const STREAM_INACTIVITY_TIMEOUT_MS = 60 * 1000; // 60s without chunk -> force abort
+
+/**
+ * The free-pi account answers 403 image_input_not_allowed for any prompt that carries
+ * an image part. That 403 used to cool the account down, so a single screenshot in a
+ * conversation took the whole model offline for two minutes. Drop the image parts and
+ * leave a short marker where they were: the model answers the text instead of failing
+ * the turn, and nothing is silently missing from the transcript.
+ */
+const IMAGE_PART_TYPES = new Set(["image_url", "image", "input_image", "image_base64"]);
+
+function stripImageParts(body) {
+  const messages = body?.messages;
+  if (!Array.isArray(messages)) return { body, dropped: 0 };
+  let dropped = 0;
+  const next = messages.map((msg) => {
+    if (!msg || !Array.isArray(msg.content)) return msg;
+    const kept = msg.content.filter((part) => {
+      const isImage = part && IMAGE_PART_TYPES.has(part.type);
+      if (isImage) dropped++;
+      return !isImage;
+    });
+    if (kept.length === msg.content.length) return msg;
+    return {
+      ...msg,
+      content: kept.length ? kept : [{ type: "text", text: "[image omitted: this free-pi account has no vision]" }],
+    };
+  });
+  return { body: dropped ? { ...body, messages: next } : body, dropped };
+}
+
 // A request that cannot get the slot within this budget fails with QUEUE_TIMEOUT
 // instead of hanging: the queue used to wait until the client aborted, which on a
 // 1200-token stream ahead of it means tens of seconds of silence.
@@ -53,19 +120,36 @@ const SESSION_TTL_MS = 6 * 60 * 60 * 1000; // session id is cosmetic; drop after
 const MAX_TRACKED_TOKENS = 500; // hard ceiling per map, oldest-first
 const SWEEP_INTERVAL_MS = 5 * 60 * 1000;
 
-// Track last impression timestamp, launch handshake timestamp, and session ID per token/connection
-const sessionMap = new Map();
-const lastImpressionMap = new Map();
-const launchHandshakeMap = new Map();
-
-// Per-token FIFO Queue for strict single concurrency (limit = 1)
-const tokenQueues = new Map();
-
-// Selections made by routing that have not reached acquireFreePiQueueLock yet.
-// Without this, two requests arriving in the same millisecond both see a free
-// account, both pick it, and one waits behind the other although a second account
-// sat idle — measured as 2 simultaneous streams serialising on one account.
-const selectionReservations = new Map(); // tokenKey -> { count, expiresAt }
+// Shared via globalThis so queue locks and counters stay unified across Next.js module realms.
+const FREEPI_STATE_KEY = "__xrouterFreePiExecutorState";
+const freepiState =
+  globalThis[FREEPI_STATE_KEY] && typeof globalThis[FREEPI_STATE_KEY] === "object"
+    ? globalThis[FREEPI_STATE_KEY]
+    : (globalThis[FREEPI_STATE_KEY] = {
+        sessionMap: new Map(),
+        lastImpressionMap: new Map(),
+        launchHandshakeMap: new Map(),
+        tokenQueues: new Map(),
+        selectionReservations: new Map(),
+        counters: {
+          requests: 0,
+          queueOverflow: 0,
+          queueTimeout: 0,
+          upstream429: 0,
+          adsCycles: 0,
+          adsFailures: 0,
+          handshakes: 0,
+          authFailures: 0,
+        },
+      });
+const {
+  sessionMap,
+  lastImpressionMap,
+  launchHandshakeMap,
+  tokenQueues,
+  selectionReservations,
+  counters,
+} = freepiState;
 const RESERVATION_TTL_MS = 5000;
 
 /**
@@ -114,20 +198,6 @@ export function sweepFreePiState(now = Date.now()) {
 
   return dropped;
 }
-
-/** Sizes of the in-process state (tests + debugging hooks). */
-// Counters for the pool panel: they are process-lifetime and monotonic, which is
-// what a scraper wants (rate() over time), while the map sizes above are gauges.
-const counters = {
-  requests: 0,
-  queueOverflow: 0,
-  queueTimeout: 0,
-  upstream429: 0,
-  adsCycles: 0,
-  adsFailures: 0,
-  handshakes: 0,
-  authFailures: 0,
-};
 
 export function getFreePiMetrics() {
   return { ...counters, ...getFreePiStateStats(), reservations: selectionReservations.size };
@@ -327,6 +397,27 @@ async function fireAdCycle(token, sessionId, turnId, proxyOptions) {
 }
 
 /**
+ * Release orphaned upstream FreePI sessions when a token hits the 4-session limit.
+ */
+async function resetFreePiSessions(token, proxyOptions = null) {
+  if (!token || typeof token !== "string" || !token.trim()) return false;
+  try {
+    const res = await proxyAwareFetch(
+      "https://api.freepi.ai/session/reset",
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token.trim()}` },
+        signal: AbortSignal.timeout(4000),
+      },
+      proxyOptions
+    );
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Acquire concurrency lock for a specific FreePI token queue (strict single concurrency: N = 1).
  * Returns an asynchronous release function.
  */
@@ -348,12 +439,13 @@ export async function acquireFreePiQueueLock(token, signal) {
 
   const createReleaseFn = () => {
     let released = false;
-    return async () => {
+    return async (opts = {}) => {
       if (released) return;
       released = true;
-      // Post-stream settling delay (~500ms) to ensure upstream FreePI server has released session socket
-      if (SETTLING_DELAY_MS > 0) {
-        await new Promise((r) => setTimeout(r, SETTLING_DELAY_MS));
+      // Hold the local slot longer after client aborts so upstream finishes closing its turn
+      const delayMs = opts?.aborted || signal?.aborted ? ABORT_SETTLING_DELAY_MS : SETTLING_DELAY_MS;
+      if (delayMs > 0) {
+        await new Promise((r) => setTimeout(r, delayMs));
       }
 
       while (queue.waiting.length > 0) {
@@ -529,7 +621,7 @@ export function wrapStreamWithQueueLock(response, releaseLock, signal = null) {
   let released = false;
   let inactivityTimer = null;
 
-  const safeRelease = () => {
+  const safeRelease = (aborted = false) => {
     if (released) return;
     released = true;
     if (inactivityTimer) {
@@ -537,7 +629,7 @@ export function wrapStreamWithQueueLock(response, releaseLock, signal = null) {
       inactivityTimer = null;
     }
     try {
-      Promise.resolve(releaseLock()).catch(() => {});
+      Promise.resolve(releaseLock(aborted ? { aborted: true } : undefined)).catch(() => {});
     } catch { /* a throwing release must not mask the response */ }
   };
 
@@ -561,9 +653,9 @@ export function wrapStreamWithQueueLock(response, releaseLock, signal = null) {
 
   if (signal) {
     if (signal.aborted) {
-      safeRelease();
+      safeRelease(true);
     } else {
-      signal.addEventListener("abort", safeRelease, { once: true });
+      signal.addEventListener("abort", () => safeRelease(true), { once: true });
     }
   }
 
@@ -576,10 +668,10 @@ export function wrapStreamWithQueueLock(response, releaseLock, signal = null) {
       controller.enqueue(chunk);
     },
     flush() {
-      safeRelease();
+      safeRelease(false);
     },
     cancel() {
-      safeRelease();
+      safeRelease(Boolean(signal?.aborted));
     },
   });
 
@@ -597,9 +689,172 @@ export function wrapStreamWithQueueLock(response, releaseLock, signal = null) {
   }
 }
 
+
+// FreePI sometimes answers a request from the wrong account with 200 + this policy
+// sentence as the assistant message, instead of the 403 the API uses. A client then
+// renders it as the model's reply and repeats every turn. Match either shape.
+const PIN_MISMATCH_TEXT = "belongs to another free-pi account";
+// How long the peek may wait for the first byte before giving up and streaming normally.
+const PEEK_TIMEOUT_MS = 15000;
+
+export function syntheticPinMismatch() {
+  return new Response(
+    JSON.stringify({
+      error: {
+        message:
+          "This conversation belongs to another free-pi account. The router is switching to the account that owns it.",
+        type: "conversation_pin",
+        code: "conversation_pin",
+      },
+    }),
+    { status: 403, headers: { "content-type": "application/json" } },
+  );
+}
+
+/**
+ * Look at the first chunk(s) of a stream before the client sees them. If the upstream
+ * opened with the pin-mismatch sentence, hand back nothing so the caller can retry on
+ * another account; otherwise return a stream that replays exactly what was read.
+ */
+export async function peekStreamForPinMismatch(response, limit = 8192, timeoutMs = PEEK_TIMEOUT_MS) {
+  if (!response.body) return { response, matched: false };
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  const chunks = [];
+  let text = "";
+  let total = 0;
+  let matched = false;
+  let pending = null;
+  let timedOut = false;
+
+  const withTimeout = () => {
+    let timer;
+    const guard = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("peek-timeout")), timeoutMs);
+      if (typeof timer.unref === "function") timer.unref();
+    });
+    return { guard, clear: () => clearTimeout(timer) };
+  };
+
+  try {
+    while (total < limit) {
+      const { guard, clear } = withTimeout();
+      let read;
+      try {
+        pending = reader.read();
+        read = await Promise.race([pending, guard]);
+      } catch {
+        // No first byte in time: stop peeking and let the normal streaming path report
+        // whatever comes next. The read stays in flight (never call read() twice on one
+        // reader) and the replay pump awaits it before continuing.
+        timedOut = true;
+        break;
+      } finally {
+        clear();
+      }
+      pending = null;
+      if (read.done) break;
+      chunks.push(read.value);
+      total += read.value.byteLength;
+      text += decoder.decode(read.value, { stream: true });
+      if (text.includes(PIN_MISMATCH_TEXT)) {
+        matched = true;
+        break;
+      }
+      // Anything the model actually wrote — reasoning or content — means this is a real
+      // turn, so stop sitting on the stream. Only a policy-only body stays quiet.
+      if (/"delta"\s*:\s*\{[^}]*"(content|reasoning_content|text)"\s*:\s*"[^"]{20,}/.test(text)) break;
+      if (/"content"\s*:\s*"[^"]{20,}/.test(text)) break;
+    }
+  } catch {
+    // A read error only ends the peek; the replay stream reports it normally.
+  }
+
+  if (matched) {
+    try { await reader.cancel(); } catch {}
+    return { response: null, matched: true };
+  }
+
+  const replay = new ReadableStream({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(chunk);
+      (async () => {
+        try {
+          // Finish the read that was still in flight when the peek stopped.
+          let next = pending ? await pending : null;
+          for (;;) {
+            if (next) {
+              if (next.done) break;
+              controller.enqueue(next.value);
+            }
+            next = await reader.read();
+          }
+          controller.close();
+        } catch (err) {
+          try { controller.error(err); } catch {}
+        }
+      })();
+    },
+    cancel(reason) {
+      try { reader.cancel(reason); } catch {}
+    },
+  });
+
+  return {
+    response: new Response(replay, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    }),
+    matched: false,
+    timedOut,
+  };
+}
+
+/** Return true when an upstream 429 body indicates FreePI's single-request concurrency lock. */
+export function isFreePiConcurrentError(text) {
+  if (typeof text !== "string" || !text) return false;
+  const lower = text.toLowerCase();
+  return (
+    lower.includes("one request at a time") ||
+    /"code"\s*:\s*"concurrent"/.test(lower) ||
+    /\bconcurrent\b/.test(lower)
+  );
+}
+
+function sleepWithSignal(ms, signal) {
+  if (ms <= 0) return Promise.resolve(!signal?.aborted);
+  if (signal?.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener?.("abort", onAbort);
+      resolve(true);
+    }, ms);
+    timer.unref?.();
+    function onAbort() {
+      clearTimeout(timer);
+      resolve(false);
+    }
+    signal?.addEventListener?.("abort", onAbort, { once: true });
+  });
+}
+
 export class FreePiExecutor extends DefaultExecutor {
   constructor() {
     super("freepi");
+  }
+
+  transformRequest(model, body) {
+    const base = super.transformRequest(model, body);
+    const { body: adjusted, raisedFrom } = clampFreePiMaxTokens(base);
+    if (raisedFrom != null) {
+      console.log(`[FREEPI] raised max_tokens ${raisedFrom} → ${FREEPI_MIN_MAX_TOKENS} (reasoning would have consumed the budget)`);
+    }
+    const { body: textOnly, dropped } = stripImageParts(adjusted);
+    if (dropped) {
+      console.log(`[FREEPI] stripped ${dropped} image part(s): this account has no vision`);
+    }
+    return textOnly;
   }
 
   buildHeaders(credentials, stream = true, url, model, body) {
@@ -688,21 +943,24 @@ export class FreePiExecutor extends DefaultExecutor {
     try {
       result = await super.execute(params);
 
-      // If upstream returns 429 concurrent ("one request at a time"), wait 2.1s and retry automatically (up to 2 times)
-      if (result?.response?.status === 429 && cleanToken) {
-        for (let attempt = 1; attempt <= 2; attempt++) {
+      // If upstream returns 429 concurrent ("one request at a time"), back off with jitter and retry
+      if (result?.response?.status === 429 && cleanToken && !signal?.aborted) {
+        const retryDelays = Array.isArray(params?.concurrentRetryDelaysMs)
+          ? params.concurrentRetryDelaysMs
+          : CONCURRENT_RETRY_DELAYS_MS;
+        for (let idx = 0; idx < retryDelays.length; idx++) {
           try {
-            const cloned = result.response.clone();
-            const text = await cloned.text();
-            if (text.includes("concurrent") || text.includes("one request at a time")) {
-              counters.upstream429 += 1;
-              log?.info?.("FREEPI", `Detected concurrent lock (429: one request at a time). Waiting 2.1s before retry (${attempt}/2)...`);
-              await new Promise((r) => setTimeout(r, 2100));
-              result = await super.execute(params);
-              if (result?.response?.ok || result?.response?.status !== 429) {
-                break;
-              }
-            } else {
+            const text = await result.response.clone().text();
+            if (!isFreePiConcurrentError(text)) break;
+            counters.upstream429 += 1;
+            const baseDelay = retryDelays[idx];
+            const maxJitter = Math.min(CONCURRENT_RETRY_JITTER_MS, Math.floor(baseDelay * 0.25));
+            const waitMs = baseDelay + (maxJitter > 0 ? Math.floor(Math.random() * maxJitter) : 0);
+            log?.info?.("FREEPI", `Detected concurrent lock (429: one request at a time). Waiting ${waitMs}ms before retry (${idx + 1}/${retryDelays.length})...`);
+            const resumed = await sleepWithSignal(waitMs, signal);
+            if (!resumed) break;
+            result = await super.execute(params);
+            if (result?.response?.ok || result?.response?.status !== 429) {
               break;
             }
           } catch {
@@ -744,19 +1002,43 @@ export class FreePiExecutor extends DefaultExecutor {
         }
       }
 
+      // If upstream rejects with 409 concurrent_session (orphaned sessions after restart),
+      // clear other sessions once via POST /session/reset and retry.
+      if (result?.response?.status === 409 && cleanToken) {
+        try {
+          const text = await result.response.clone().text();
+          if (text.includes("concurrent_session")) {
+            log?.info?.("FREEPI", "Detected concurrent_session (409), resetting stale sessions and retrying...");
+            if (await resetFreePiSessions(cleanToken, proxyOptions)) {
+              result = await super.execute(params);
+            }
+          }
+        } catch {
+          // Fall through to original result
+        }
+      }
+
       if (result?.response?.status === 401) counters.authFailures += 1;
 
-      // 4. If streaming response is successful, wrap stream so lock is held until stream completion
+      // 4. A pin-mismatch sentence can arrive as a normal 200. Turn it into the 403 the
+      //    fallback path already understands, before anything reaches the client.
       if (result?.response?.ok && result.response.body) {
-        result.response = wrapStreamWithQueueLock(result.response, releaseLock, signal);
+        const peek = await peekStreamForPinMismatch(result.response);
+        if (peek.matched) {
+          log?.warn?.("FREEPI", "Upstream opened with the conversation-pin sentence → retrying on the owning account");
+          counters.pinTextMatches = (counters.pinTextMatches || 0) + 1;
+          releaseLock();
+          return { response: syntheticPinMismatch() };
+        }
+        result.response = wrapStreamWithQueueLock(peek.response, releaseLock, signal);
         return result;
       }
 
       // For non-streaming or errored responses, release lock immediately
-      releaseLock();
+      releaseLock(signal?.aborted ? { aborted: true } : undefined);
       return result;
     } catch (err) {
-      releaseLock();
+      releaseLock(signal?.aborted ? { aborted: true } : undefined);
       throw err;
     }
   }

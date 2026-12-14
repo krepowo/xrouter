@@ -27,6 +27,7 @@ import { capabilitiesFromServiceKind, getCapabilitiesForModel, aggregateComboCap
 import { resolveAgyTransport } from "open-sse/executors/agyCliExecutor.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 import { fetchSuggestedModelsServer } from "@/app/api/providers/suggested-models/filters.js";
+import { getAzureDeploymentPool } from "open-sse/providers/azureDeployment.js";
 
 // Qoder shares one live resolver across intl (qoder) and CN (qoder-cn); the
 // credentials carry the provider id so qoderModels picks the right region's
@@ -174,6 +175,7 @@ const MODEL_TYPE_TO_KIND = {
   stt: "stt",
   imageToText: "imageToText",
   video: "video",
+  systemone: "systemone",
 };
 
 function modelKind(model) {
@@ -493,15 +495,26 @@ export async function buildModelsList(kindFilter, options = {}) {
         || staticAlias
       ).trim();
       const providerModels = PROVIDER_MODELS[staticAlias] || [];
-      const enabledModels = conn?.providerSpecificData?.enabledModels;
+      let enabledModels = conn?.providerSpecificData?.enabledModels;
+      if (providerId === "azure") {
+        const pooledModels = connections.filter((connection) => connection.provider === providerId)
+          .flatMap((connection) => getAzureDeploymentPool(connection.providerSpecificData));
+        enabledModels = [...(Array.isArray(enabledModels) ? enabledModels : []), ...pooledModels];
+      }
       const hasExplicitEnabledModels =
         Array.isArray(enabledModels) && enabledModels.length > 0;
       const isCompatibleProvider =
         isOpenAICompatibleProvider(providerId) || isAnthropicCompatibleProvider(providerId);
+      const catalogProvider = isCompatibleProvider ? outputAlias : providerId;
 
       // Build kind lookup for static models so we can filter even when only IDs are exposed
       const staticModelKindById = new Map(
         providerModels.map((m) => [m.id, modelKind(m)])
+      );
+      const staticModelContextById = new Map(
+        providerModels
+          .filter((m) => Number.isFinite(m.contextLength) && m.contextLength > 0)
+          .map((m) => [m.id, m.contextLength])
       );
       let liveModelKindById = new Map();
       let liveCapabilitiesById = new Map();
@@ -613,7 +626,7 @@ export async function buildModelsList(kindFilter, options = {}) {
         // dynamically-discovered LLM models still surface vision/reasoning/search/tools.
         const liveCaps = liveCapabilitiesById.get(modelId);
         const serviceCaps = capabilitiesFromServiceKind(customKind || liveKind);
-        const caps = liveCaps || serviceCaps || (kind === LLM_KIND ? getCapabilitiesForModel(providerId, modelId) : null);
+        const caps = liveCaps || serviceCaps || (kind === LLM_KIND ? getCapabilitiesForModel(providerId, modelId, catalogProvider) : null);
         if (caps) model.capabilities = caps;
         // Token limits under the snake_case names the OpenAI/OpenRouter
         // convention uses. `capabilities.contextWindow` is camelCase and nested,
@@ -623,13 +636,14 @@ export async function buildModelsList(kindFilter, options = {}) {
         // Emitted at top level because not every client recurses into nested
         // objects; the camelCase `capabilities` block stays for compatibility.
         if (kind === LLM_KIND || allowAsLlm) {
-          let contextWindow = caps?.contextWindow;
+          const staticContext = staticModelContextById.get(modelId);
+          let contextWindow = Number.isFinite(staticContext) ? staticContext : caps?.contextWindow;
           let maxOutput = caps?.maxOutput;
           // Live-catalog and service-kind capabilities are usually partial
           // (often just { tools: true }), so fill the gaps from the static
           // table rather than emitting null and leaving clients to guess.
           if (!Number.isFinite(contextWindow) || !Number.isFinite(maxOutput)) {
-            const fallback = getCapabilitiesForModel(providerId, modelId);
+            const fallback = getCapabilitiesForModel(providerId, modelId, catalogProvider);
             if (!Number.isFinite(contextWindow)) contextWindow = fallback.contextWindow;
             if (!Number.isFinite(maxOutput)) maxOutput = fallback.maxOutput;
           }
@@ -682,8 +696,11 @@ export async function buildModelsList(kindFilter, options = {}) {
         object: "model",
         owned_by: alias,
       };
-      if (caps) entry.capabilities = caps;
-      if (Number.isFinite(caps?.contextWindow)) entry.context_length = caps.contextWindow;
+      const resolvedContext = Number.isFinite(model.contextLength) && model.contextLength > 0
+        ? model.contextLength
+        : caps?.contextWindow;
+      if (caps) entry.capabilities = { ...caps, ...(Number.isFinite(resolvedContext) ? { contextWindow: resolvedContext } : {}) };
+      if (Number.isFinite(resolvedContext)) entry.context_length = resolvedContext;
       if (Number.isFinite(caps?.maxOutput)) entry.max_completion_tokens = caps.maxOutput;
       models.push(entry);
     }
@@ -709,11 +726,11 @@ export async function buildModelsList(kindFilter, options = {}) {
         object: "model",
         owned_by: alias,
       };
-      if (caps) entry.capabilities = caps;
-      if (Number.isFinite(caps?.contextWindow)) entry.context_length = caps.contextWindow;
-      if (Number.isFinite(live?.contextLength) && !Number.isFinite(entry.context_length)) {
-        entry.context_length = live.contextLength;
-      }
+      const resolvedContext = Number.isFinite(live?.contextLength) && live.contextLength > 0
+        ? live.contextLength
+        : caps?.contextWindow;
+      if (caps) entry.capabilities = { ...caps, ...(Number.isFinite(resolvedContext) ? { contextWindow: resolvedContext } : {}) };
+      if (Number.isFinite(resolvedContext)) entry.context_length = resolvedContext;
       if (Number.isFinite(caps?.maxOutput)) entry.max_completion_tokens = caps.maxOutput;
       models.push(entry);
     }

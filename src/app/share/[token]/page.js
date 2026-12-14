@@ -76,26 +76,31 @@ function percentiles(values) {
 
 async function collect(db, keyRow) {
   const keyValue = keyRow?.key || "";
+  const resetMs = keyRow?.lastResetAt ? new Date(keyRow.lastResetAt).getTime() : NaN;
+  const resetAt = Number.isFinite(resetMs) ? new Date(resetMs).toISOString() : null;
   const one = (sql, args) => db.get(sql, args) || {};
-  const scope = `FROM usageHistory WHERE apiKey = ?`;
+  const scope = resetAt
+    ? `FROM usageHistory WHERE apiKey = ? AND timestamp >= ?`
+    : `FROM usageHistory WHERE apiKey = ?`;
+  const scopeArgs = resetAt ? [keyValue, resetAt] : [keyValue];
 
   const total = one(
     `SELECT COUNT(*) AS requests, COALESCE(SUM(promptTokens),0) AS input, COALESCE(SUM(completionTokens),0) AS output,
             COALESCE(SUM(cost),0) AS cost ${scope}`,
-    [keyValue]
+    scopeArgs
   );
   const today = one(
     `SELECT COUNT(*) AS requests, COALESCE(SUM(promptTokens),0) AS input, COALESCE(SUM(completionTokens),0) AS output
      ${scope} AND timestamp >= ?`,
-    [keyValue, dayStartIso()]
+    [...scopeArgs, dayStartIso()]
   );
   const month = one(
     `SELECT COUNT(*) AS requests, COALESCE(SUM(promptTokens),0) AS input, COALESCE(SUM(completionTokens),0) AS output
      ${scope} AND timestamp >= ?`,
-    [keyValue, monthStartIso()]
+    [...scopeArgs, monthStartIso()]
   );
 
-  const statusRows = db.all(`SELECT status, COUNT(*) AS n ${scope} GROUP BY status`, [keyValue]) || [];
+  const statusRows = db.all(`SELECT status, COUNT(*) AS n ${scope} GROUP BY status`, scopeArgs) || [];
   const statuses = new Map(statusRows.map((r) => [String(r.status || "unknown"), Number(r.n) || 0]));
   const failed = Array.from(statuses.entries())
     .filter(([s]) => !["ok", "success", "200"].includes(s.toLowerCase()))
@@ -104,7 +109,7 @@ async function collect(db, keyRow) {
   const dayRows = db.all(
     `SELECT substr(timestamp,1,10) AS day, COUNT(*) AS n, COALESCE(SUM(promptTokens+completionTokens),0) AS tokens
      ${scope} GROUP BY day`,
-    [keyValue]
+    scopeArgs
   ) || [];
   const byDay = new Map(dayRows.map((r) => [r.day, { requests: Number(r.n) || 0, tokens: Number(r.tokens) || 0 }]));
   const days = lastDays(DAYS_SHOWN).map((day) => ({ day, ...(byDay.get(day) || { requests: 0, tokens: 0 }) }));
@@ -112,13 +117,13 @@ async function collect(db, keyRow) {
   const models = (db.all(
     `SELECT model, COUNT(*) AS n, COALESCE(SUM(promptTokens+completionTokens),0) AS tokens
      ${scope} GROUP BY model ORDER BY n DESC LIMIT 6`,
-    [keyValue]
+    scopeArgs
   ) || []).map((r) => ({ model: String(r.model || "unknown"), requests: Number(r.n) || 0, tokens: Number(r.tokens) || 0 }));
 
   const recent = (db.all(
     `SELECT timestamp, model, promptTokens, completionTokens, cost, status
      ${scope} ORDER BY timestamp DESC LIMIT 8`,
-    [keyValue]
+    scopeArgs
   ) || []).map((r) => ({
     timestamp: r.timestamp,
     model: String(r.model || "—"),
@@ -131,10 +136,13 @@ async function collect(db, keyRow) {
   let latency = { ttft: null, total: null };
   const masked = keyValue.length > 10 ? `${keyValue.slice(0, 6)}...${keyValue.slice(-4)}` : "";
   if (masked) {
-    const detail = (db.all(
-      `SELECT data FROM requestDetails WHERE data LIKE ? ORDER BY timestamp DESC LIMIT ?`,
-      [`%${masked}%`, LATENCY_SAMPLE]
-    ) || []);
+    const detailSql = resetAt
+      ? `SELECT data FROM requestDetails WHERE data LIKE ? AND timestamp >= ? ORDER BY timestamp DESC LIMIT ?`
+      : `SELECT data FROM requestDetails WHERE data LIKE ? ORDER BY timestamp DESC LIMIT ?`;
+    const detailArgs = resetAt
+      ? [`%${masked}%`, resetAt, LATENCY_SAMPLE]
+      : [`%${masked}%`, LATENCY_SAMPLE];
+    const detail = db.all(detailSql, detailArgs) || [];
     const ttft = [];
     const totals = [];
     for (const row of detail) {
@@ -179,14 +187,14 @@ function Plate({ label, value, unit, footnote, tone = "main", className = "" }) 
   }[tone];
 
   return (
-    <div className={`relative overflow-hidden rounded-[6px] border border-border bg-surface ${className}`}>
+    <div className={`relative flex flex-col overflow-hidden rounded-md border border-border bg-surface ${className}`}>
       <span className="absolute inset-y-0 left-0 w-[2px] bg-primary/70" aria-hidden="true" />
       <div className="flex items-baseline justify-between gap-2 border-b border-border py-2 pl-[18px] pr-4">
         <span className="text-[11px] uppercase tracking-[0.08em] text-text-muted">{label}</span>
         {unit ? <span className="text-[10px] uppercase tracking-[0.08em] text-text-muted/70">{unit}</span> : null}
       </div>
-      <div className="py-4 pl-[18px] pr-4">
-        <div className={`text-[26px] font-semibold leading-none tabular-nums ${toneClass}`}>{value}</div>
+      <div className="flex-1 py-3.5 pl-[18px] pr-4 sm:py-4">
+        <div className={`text-[22px] font-semibold leading-none tabular-nums sm:text-[26px] ${toneClass}`}>{value}</div>
         {footnote ? <div className="mt-2 text-[11px] text-text-muted">{footnote}</div> : null}
       </div>
     </div>
@@ -195,12 +203,12 @@ function Plate({ label, value, unit, footnote, tone = "main", className = "" }) 
 
 function Section({ title, note, children, className = "" }) {
   return (
-    <section className={`overflow-hidden rounded-[6px] border border-border bg-surface ${className}`}>
+    <section className={`flex flex-col overflow-hidden rounded-md border border-border bg-surface ${className}`}>
       <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-border px-[18px] py-2">
         <span className="text-[11px] uppercase tracking-[0.08em] text-text-muted">{title}</span>
         {note ? <span className="text-[10px] text-text-muted/70">{note}</span> : null}
       </div>
-      <div className="px-[18px] py-4">{children}</div>
+      <div className="flex-1 px-[18px] py-4">{children}</div>
     </section>
   );
 }
@@ -209,7 +217,7 @@ function Wordmark() {
   return (
     <div className="flex items-center gap-2">
       <span
-        className="grid size-7 place-items-center rounded-[5px] bg-primary text-[13px] font-bold text-white"
+        className="grid size-7 place-items-center rounded-sm bg-primary text-[13px] font-bold text-white"
         aria-hidden="true"
       >
         X
@@ -229,7 +237,7 @@ function DailyBars({ days }) {
   const today = days[days.length - 1]?.day;
 
   return (
-    <svg viewBox={`0 0 ${width} ${height + 26}`} className="h-[168px] w-full" role="img" aria-label="Requests per day">
+    <svg viewBox={`0 0 ${width} ${height + 26}`} className="h-auto max-h-[220px] min-h-[120px] w-full" role="img" aria-label="Requests per day">
       {[0.25, 0.5, 0.75, 1].map((f) => (
         <line
           key={f}
@@ -332,6 +340,52 @@ function ModelBars({ models }) {
   );
 }
 
+/** Token quota meter against configured key limit. */
+function QuotaMeter({ keyRow }) {
+  const tokenLimit = Number(keyRow?.tokenLimit) || 0;
+  const usedTokens = Number(keyRow?.usedTokens) || 0;
+  const rpmLimit = Number(keyRow?.rpmLimit) || 0;
+  const tpmLimit = Number(keyRow?.tpmLimit) || 0;
+  const resetInterval = keyRow?.resetInterval && keyRow.resetInterval !== "never" ? keyRow.resetInterval : null;
+
+  const hasLimit = tokenLimit > 0;
+  const remaining = hasLimit ? Math.max(0, tokenLimit - usedTokens) : null;
+  const pct = hasLimit ? Math.min(100, (usedTokens / tokenLimit) * 100) : 0;
+  const barTone = pct >= 95 ? "bg-danger" : pct >= 80 ? "bg-primary" : "bg-primary/75";
+
+  return (
+    <div className="pt-0.5">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <div className="text-sm font-semibold tabular-nums text-text-main">
+          {compact(usedTokens)}{" "}
+          <span className="font-normal text-text-muted">
+            {hasLimit ? `/ ${compact(tokenLimit)} tokens` : "tokens used · unlimited"}
+          </span>
+        </div>
+        {hasLimit ? (
+          <div className="text-[11px] tabular-nums text-text-muted">
+            {compact(remaining)} remaining
+          </div>
+        ) : null}
+      </div>
+
+      {hasLimit ? (
+        <div className="mt-2 h-[6px] w-full overflow-hidden rounded-full bg-surface-3">
+          <div className={`h-full rounded-full ${barTone}`} style={{ width: `${pct}%` }} />
+        </div>
+      ) : null}
+
+      <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[10px] tabular-nums text-text-muted">
+        <span>used {fmt(usedTokens)}</span>
+        <span>limit {hasLimit ? fmt(tokenLimit) : "unlimited"}</span>
+        {resetInterval ? <span>reset {resetInterval}</span> : null}
+        {rpmLimit > 0 ? <span>rpm {fmt(rpmLimit)}</span> : null}
+        {tpmLimit > 0 ? <span>tpm {compact(tpmLimit)}</span> : null}
+      </div>
+    </div>
+  );
+}
+
 /** success/failed split as one segmented bar. */
 function StatusSplit({ statuses, total }) {
   if (!total) return <div className="text-[11px] text-text-muted">no traffic recorded</div>;
@@ -354,12 +408,12 @@ function StatusSplit({ statuses, total }) {
       </div>
       <div className="mt-3 grid grid-cols-2 gap-3 text-[11px]">
         <div className="flex items-center gap-2">
-          <span className="size-2 rounded-[2px] bg-success" aria-hidden="true" />
+          <span className="size-2 rounded-xs bg-success" aria-hidden="true" />
           <span className="text-text-muted">succeeded</span>
           <span className="ml-auto tabular-nums text-text-main">{fmt(values.ok)}</span>
         </div>
         <div className="flex items-center gap-2">
-          <span className="size-2 rounded-[2px] bg-danger" aria-hidden="true" />
+          <span className="size-2 rounded-xs bg-danger" aria-hidden="true" />
           <span className="text-text-muted">failed</span>
           <span className="ml-auto tabular-nums text-text-main">{fmt(values.failed)}</span>
         </div>
@@ -387,30 +441,53 @@ function stamp(iso) {
 
 /* ---------------------------------------------------------------------- page */
 
+function UnavailableState({ title, message }) {
+  return (
+    <main className="min-h-screen bg-bg text-text-main">
+      <div className="mx-auto w-full max-w-3xl px-4 py-6 sm:px-6 sm:py-10">
+        <Wordmark />
+        <div className="relative mt-8 overflow-hidden rounded-md border border-border bg-surface">
+          <span className="absolute inset-y-0 left-0 w-[2px] bg-danger/70" aria-hidden="true" />
+          <div className="border-b border-border px-[18px] py-2">
+            <span className="text-[11px] uppercase tracking-[0.08em] text-text-muted">{title}</span>
+          </div>
+          <p className="px-[18px] py-4 text-sm text-text-muted">{message}</p>
+        </div>
+      </div>
+    </main>
+  );
+}
+
 export default async function SharePage({ params }) {
   const { token } = await params;
   const share = await getShareToken(token);
 
   if (!share) {
     return (
-      <main className="min-h-screen bg-bg text-text-main">
-        <div className="mx-auto w-full max-w-[980px] px-5 py-10">
-          <Wordmark />
-          <div className="relative mt-8 overflow-hidden rounded-[6px] border border-border bg-surface">
-            <span className="absolute inset-y-0 left-0 w-[2px] bg-danger/70" aria-hidden="true" />
-            <div className="border-b border-border px-[18px] py-2">
-              <span className="text-[11px] uppercase tracking-[0.08em] text-text-muted">Link unavailable</span>
-            </div>
-            <p className="px-[18px] py-4 text-sm text-text-muted">
-              This share link is unknown, expired, or has been revoked. Ask whoever issued it for a new one.
-            </p>
-          </div>
-        </div>
-      </main>
+      <UnavailableState
+        title="Link unavailable"
+        message="This share link is unknown, expired, or has been revoked. Ask whoever issued it for a new one."
+      />
     );
   }
 
   const key = await getApiKeyById(share.apiKeyId).catch(() => null);
+  if (!key) {
+    return (
+      <UnavailableState
+        title="Link unavailable"
+        message="This share link is unknown, expired, or has been revoked. Ask whoever issued it for a new one."
+      />
+    );
+  }
+  if (!key.isActive) {
+    return (
+      <UnavailableState
+        title="Apikey is disabled"
+        message="This API key has been disabled by its owner. Ask whoever issued it to re-enable it."
+      />
+    );
+  }
   const db = await getAdapter();
   const s = await collect(db, key);
   await touchShareToken(token);
@@ -422,28 +499,28 @@ export default async function SharePage({ params }) {
 
   return (
     <main className="min-h-screen bg-bg text-text-main">
-      <div className="mx-auto w-full max-w-[980px] px-5 py-10">
+      <div className="mx-auto w-full px-4 py-5 sm:px-6 sm:py-6 lg:px-8 lg:py-8 xl:px-10">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <Wordmark />
-          <div className="flex items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-success-border bg-success-bg px-2.5 py-0.5 text-[11px] text-success">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-success-border bg-success-bg px-2.5 py-0.5 text-[11px] text-success">
               <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
               read-only
             </span>
-            <span className="rounded-full border border-border bg-surface px-2.5 py-0.5 font-mono text-[11px] text-text-muted">
+            <span className="max-w-[220px] truncate rounded-full border border-border bg-surface px-2.5 py-0.5 font-mono text-[11px] text-text-muted sm:max-w-xs">
               {key?.name ? key.name : "shared"} · {share.token.slice(0, 8)}…
             </span>
           </div>
         </div>
 
-        <header className="mt-8 flex flex-wrap items-end justify-between gap-3 border-b border-border pb-4">
+        <header className="mt-5 flex flex-wrap items-end justify-between gap-3 border-b border-border pb-4 sm:mt-6">
           <div className="min-w-0">
             <h1 className="truncate text-xl font-semibold tracking-[-0.01em]">{key?.name || "Shared key"}</h1>
             <p className="mt-1 text-xs text-text-muted">
               Usage monitor — totals only, no credentials and no model list
             </p>
           </div>
-          <div className="text-right text-[11px] text-text-muted">
+          <div className="shrink-0 text-left text-[11px] text-text-muted sm:text-right">
             <div>
               {share.expiresAt
                 ? `expires ${new Date(share.expiresAt).toISOString().slice(0, 10)}`
@@ -453,7 +530,7 @@ export default async function SharePage({ params }) {
           </div>
         </header>
 
-        <section className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <section className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
           <Plate label="Requests" value={fmt(requests)} footnote={`${fmt(s.today.requests)} today`} />
           <Plate
             label="Tokens"
@@ -467,9 +544,6 @@ export default async function SharePage({ params }) {
             tone={Number(successRate) >= 99 ? "success" : s.errorCount > 0 ? "danger" : "main"}
             footnote={`${fmt(s.errorCount)} failed`}
           />
-        </section>
-
-        <section className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
           <Plate
             label="Time to first token"
             value={s.latency.ttft ? ms(s.latency.ttft.avg) : "—"}
@@ -479,72 +553,87 @@ export default async function SharePage({ params }) {
             label="Total latency"
             value={s.latency.total ? ms(s.latency.total.avg) : "—"}
             footnote={s.latency.total ? `avg · p50 ${ms(s.latency.total.p50)} · p95 ${ms(s.latency.total.p95)}` : "no samples retained"}
-            className="sm:col-span-2"
           />
         </section>
 
-        <Section
-          title="Total latency spread"
-          note={s.latency.total ? `${s.latency.total.n} retained request${s.latency.total.n === 1 ? "" : "s"}` : "no samples"}
-          className="mt-3"
-        >
-          <SpreadBar stats={s.latency.total} />
-        </Section>
-
-        <Section
-          title={`Requests per day — last ${DAYS_SHOWN}`}
-          note={`peak ${fmt(Math.max(0, ...s.days.map((d) => d.requests)))} · UTC`}
-          className="mt-3"
-        >
-          <DailyBars days={s.days} />
-        </Section>
-
-        <div className="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-2">
-          <Section title="Model mix" note={s.models.length ? `top ${s.models.length}` : "no traffic"}>
-            {s.models.length ? <ModelBars models={s.models} /> : <p className="text-[11px] text-text-muted">Nothing recorded yet.</p>}
+        <div className="mt-3 grid grid-cols-1 gap-3 sm:landscape:grid-cols-2 md:grid-cols-3">
+          <Section
+            title="Token quota"
+            note={
+              Number(key?.tokenLimit) > 0
+                ? `${Math.min(100, ((Number(key?.usedTokens) || 0) / Number(key.tokenLimit)) * 100).toFixed(1)}% used`
+                : "unlimited"
+            }
+            className="h-full"
+          >
+            <QuotaMeter keyRow={key} />
           </Section>
 
-          <Section title="Outcomes" note={`${fmt(requests)} requests`}>
+          <Section
+            title="Total latency spread"
+            note={s.latency.total ? `${s.latency.total.n} retained request${s.latency.total.n === 1 ? "" : "s"}` : "no samples"}
+            className="h-full"
+          >
+            <SpreadBar stats={s.latency.total} />
+          </Section>
+
+          <Section title="Outcomes" note={`${fmt(requests)} requests`} className="h-full sm:landscape:col-span-2 md:col-span-1">
             <StatusSplit statuses={s.statuses} total={requests} />
           </Section>
         </div>
 
-        <Section title="Recent requests" note="newest first" className="mt-3">
-          {s.recent.length ? (
-            <div className="overflow-x-auto">
-              <table className="w-full text-[11px]">
-                <thead>
-                  <tr className="text-left text-text-muted">
-                    <th className="pb-2 pr-3 font-medium">when (UTC)</th>
-                    <th className="pb-2 pr-3 font-medium">model</th>
-                    <th className="pb-2 pr-3 text-right font-medium">tokens</th>
-                    <th className="pb-2 pr-3 text-right font-medium">cost</th>
-                    <th className="pb-2 font-medium">status</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {s.recent.map((r, i) => (
-                    <tr key={`${r.timestamp}-${i}`} className="border-t border-border/60">
-                      <td className="py-1.5 pr-3 font-mono tabular-nums text-text-muted">{stamp(r.timestamp)}</td>
-                      <td className="max-w-[220px] truncate py-1.5 pr-3 font-mono text-text-main" title={r.model}>
-                        {r.model}
-                      </td>
-                      <td className="py-1.5 pr-3 text-right tabular-nums text-text-main">{fmt(r.tokens)}</td>
-                      <td className="py-1.5 pr-3 text-right tabular-nums text-text-muted">${r.cost.toFixed(5)}</td>
-                      <td className="py-1.5">
-                        <StatusPill status={r.status} />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <p className="text-[11px] text-text-muted">No requests recorded on this key yet.</p>
-          )}
-        </Section>
+        <div className="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-12">
+          <div className="grid grid-cols-1 gap-3 sm:landscape:grid-cols-2 md:grid-cols-2 lg:col-span-6 lg:grid-cols-1 xl:col-span-7">
+            <Section
+              title={`Requests per day — last ${DAYS_SHOWN}`}
+              note={`peak ${fmt(Math.max(0, ...s.days.map((d) => d.requests)))} · UTC`}
+              className="h-full"
+            >
+              <DailyBars days={s.days} />
+            </Section>
 
-        <footer className="mt-8 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4 text-[11px] text-text-muted">
+            <Section title="Model mix" note={s.models.length ? `top ${s.models.length}` : "no traffic"} className="h-full">
+              {s.models.length ? <ModelBars models={s.models} /> : <p className="text-[11px] text-text-muted">Nothing recorded yet.</p>}
+            </Section>
+          </div>
+
+          <Section title="Recent requests" note="newest first" className="h-full lg:col-span-6 xl:col-span-5">
+            {s.recent.length ? (
+              <div className="overflow-x-auto">
+                <table className="w-full text-[11px]">
+                  <thead>
+                    <tr className="text-left text-text-muted">
+                      <th className="whitespace-nowrap pb-2 pr-3 font-medium">when (UTC)</th>
+                      <th className="pb-2 pr-3 font-medium">model</th>
+                      <th className="whitespace-nowrap pb-2 pr-3 text-right font-medium">tokens</th>
+                      <th className="whitespace-nowrap pb-2 pr-3 text-right font-medium">cost</th>
+                      <th className="whitespace-nowrap pb-2 font-medium">status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {s.recent.map((r, i) => (
+                      <tr key={`${r.timestamp}-${i}`} className="border-t border-border/60">
+                        <td className="whitespace-nowrap py-1.5 pr-3 font-mono tabular-nums text-text-muted">{stamp(r.timestamp)}</td>
+                        <td className="max-w-[140px] truncate py-1.5 pr-3 font-mono text-text-main sm:max-w-[220px] lg:max-w-[180px] xl:max-w-[280px]" title={r.model}>
+                          {r.model}
+                        </td>
+                        <td className="whitespace-nowrap py-1.5 pr-3 text-right tabular-nums text-text-main">{fmt(r.tokens)}</td>
+                        <td className="whitespace-nowrap py-1.5 pr-3 text-right tabular-nums text-text-muted">${r.cost.toFixed(5)}</td>
+                        <td className="whitespace-nowrap py-1.5">
+                          <StatusPill status={r.status} />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="text-[11px] text-text-muted">No requests recorded on this key yet.</p>
+            )}
+          </Section>
+        </div>
+
+        <footer className="mt-6 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4 text-[11px] text-text-muted sm:mt-8">
           <span>Powered by X Router</span>
           <span>Figures are read from this instance&apos;s own records.</span>
         </footer>

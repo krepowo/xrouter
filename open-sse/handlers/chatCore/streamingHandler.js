@@ -1,6 +1,9 @@
 import { FORMATS } from "../../translator/formats.js";
 import { needsTranslation } from "../../translator/index.js";
 import { createSSETransformStreamWithLogger, createPassthroughStreamWithLogger } from "../../utils/stream.js";
+import { createRefusalScrubber } from "../../rtk/refusalShield.js";
+import { createDsmlScrubber } from "../../utils/dsmlToolCalls.js";
+import { createGuardrailMasker } from "../../guardrails/sseMasker.js";
 import { pipeWithDisconnect, buildDefaultEmptyStreamTerminal } from "../../utils/streamHandler.js";
 import { PROVIDERS } from "../../config/providers.js";
 import { HTTP_STATUS, STREAM_STALL_TIMEOUT_MS } from "../../config/runtimeConfig.js";
@@ -80,7 +83,13 @@ export async function handleStreamingResponse({ providerResponse, provider, mode
   // and clamped so untrusted upstream text never reaches the client verbatim
   // (the UI may render error.message as HTML).
   const upstreamContentType = (providerResponse.headers.get('content-type') || '').toLowerCase();
-  if (upstreamContentType && !upstreamContentType.includes('text/event-stream') && !upstreamContentType.includes('application/json')) {
+  // Ollama's native streaming protocol is NDJSON, not SSE (verified live:
+  // ollama.com/api/chat HTTP 200 application/x-ndjson with healthy token
+  // chunks). Only exempt ollama-family providers — other upstreams returning
+  // ndjson are still an anomaly and stay blocked like HTML error pages.
+  const isOllamaNdjson = upstreamContentType.includes('application/x-ndjson')
+    && PROVIDERS[provider]?.format === FORMATS.OLLAMA;
+  if (upstreamContentType && !isOllamaNdjson && !upstreamContentType.includes('text/event-stream') && !upstreamContentType.includes('application/json')) {
     const bodyText = await providerResponse.text().catch(() => '');
     const titleMatch = bodyText.match(/<title>([^<]+)<\/title>/i);
     const sanitizedTitle = (titleMatch?.[1] || '').replace(/<[^>]*>/g, '').replace(/[\r\n]+/g, ' ').trim().slice(0, 160);
@@ -115,7 +124,33 @@ export async function handleStreamingResponse({ providerResponse, provider, mode
   // In-band error frame when the stream produced nothing, in the client's own
   // error shape.
   const emptyStreamTerminal = buildEmptyStreamTerminal(sourceFormat);
-  const transformedBody = pipeWithDisconnect(providerResponse, transformStream, streamController, onAbortTerminal, stallTimeoutMs, emptyStreamTerminal);
+  // S6b Refusal Shield. The streams above already carry format-correct frames, so the
+  // scrubber only has to rewrite the text slots it recognises and hold back one partial
+  // sentence. It stays opt-in: the flag is armed by a stripRefusal rule in
+  // applyPromptInjectionsToBody, so requests with no such policy pay nothing.
+  const shieldStream = body?._breachStripRefusal === true
+    ? { writable: transformStream.writable, readable: transformStream.readable.pipeThrough(createRefusalScrubber()) }
+    : transformStream;
+
+  // DeepSeek DSML markup scrubber. Runs on every stream (cheap no-op when the
+  // text holds no markup) so leaked `<|DSML|tool_calls>` blocks never reach the
+  // client as visible text.
+  const dsmlStream = {
+    writable: shieldStream.writable,
+    readable: shieldStream.readable.pipeThrough(createDsmlScrubber()),
+  };
+
+  // Gateway Guardrails (outbound). The plan is resolved once per request at the
+  // inbound stage, so this stage never touches the policy store mid-stream.
+  const guardPlan = body?._grOutbound;
+  const shieldedStream = guardPlan
+    ? {
+        writable: dsmlStream.writable,
+        readable: dsmlStream.readable.pipeThrough(createGuardrailMasker(guardPlan).stream),
+      }
+    : dsmlStream;
+
+  const transformedBody = pipeWithDisconnect(providerResponse, shieldedStream, streamController, onAbortTerminal, stallTimeoutMs, emptyStreamTerminal);
 
   saveRequestDetail(buildRequestDetail({
     provider, model, connectionId, requestedModel, apiKey,
@@ -157,7 +192,7 @@ export function buildOnStreamComplete({ provider, model, connectionId, apiKey, r
     // nothing was wrong while the caller received an empty body. Recording it
     // truthfully is what makes the failure findable; pipeWithDisconnect emits
     // the client-facing error frame.
-    const producedNothing = !contentObj?.content && !contentObj?.thinking &&
+    const producedNothing = !contentObj?.content && !contentObj?.thinking && !contentObj?.hasToolCalls &&
       !(usage?.completion_tokens > 0);
     const detailStatus = producedNothing ? "error" : "success";
 
@@ -175,7 +210,10 @@ export function buildOnStreamComplete({ provider, model, connectionId, apiKey, r
       console.error("[RequestDetail] Failed to update streaming content:", err.message);
     });
     if (producedNothing && log?.errorLine) {
-      log.errorLine(reqTag, "✗", `EMPTY STREAM · ${provider}/${model} · no content and no completion tokens`);
+      // Say whether the model thought and then stopped, or said nothing at all — the
+      // two need different fixes and used to be indistinguishable in the log.
+      const thinkingChars = typeof safeThinking === "string" ? safeThinking.length : 0;
+      log.errorLine(reqTag, "✗", `EMPTY STREAM · ${provider}/${model} · no content · thinking ${thinkingChars} chars`);
     }
 
     // Persist stream usage to DB (no console line; the "📊 done" line below is authoritative)

@@ -7,8 +7,18 @@ import { getProviderIconSrc, markProviderIconMissing } from "@/shared/utils/prov
 import CustomCompatibleIcon from "@/shared/components/CustomCompatibleIcon";
 
 function resolveSrc(src, providerId) {
-  if (src) return src;
-  if (providerId) return getProviderIconSrc(providerId);
+  if (providerId) {
+    const iconSrc = getProviderIconSrc(providerId);
+    if (iconSrc) return iconSrc;
+  }
+  if (src) {
+    const match = src.match(/^\/providers\/([^.]+)\.(png|svg)/);
+    if (match) {
+      const iconSrc = getProviderIconSrc(match[1]);
+      if (iconSrc) return iconSrc;
+    }
+    return src;
+  }
   return null;
 }
 
@@ -59,7 +69,7 @@ export default function ProviderIcon({
       alt={alt}
       width={size}
       height={size}
-      className={`object-contain ${isCustomCompatible ? "" : /oai-cc|oai-r|openai|github/i.test(effectiveSrc) ? "dark:invert" : ""} ${className}`.trim()}
+      className={`object-contain ${isCustomCompatible ? "" : /oai-cc|oai-r|openai|github|kilo-free/i.test(effectiveSrc) ? "dark:invert" : ""} ${className}`.trim()}
       style={{
         filter: isCustomCompatible ? "var(--logo-filter, none)" : undefined,
       }}

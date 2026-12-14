@@ -1,10 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import PropTypes from "prop-types";
 import { Button, Badge, Input, Modal, Select, ProgressCard } from "@/shared/components";
 import { AI_PROVIDERS } from "@/shared/constants/providers";
-import { planBulkAdd } from "@/shared/utils/bulkAdd";
+import { nextConnectionName, planBulkAdd } from "@/shared/utils/bulkAdd";
+import AzureDeploymentPoolFields from "@/shared/components/AzureDeploymentPoolFields";
+import { parseAzureDeploymentNames } from "open-sse/providers/azureDeployment.js";
 
 const BULK_PLACEHOLDER = `name1|sk-key1\nname2|sk-key2\nsk-key-only-auto-named`;
 
@@ -24,7 +26,7 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
   const credentialPlaceholder = isArenaAi
     ? "userToken / evaluation_session token value"
     : isCookie
-      ? (provider === "deepseek-web" ? "userToken value" : provider === "gemini-web" ? "__Secure-1PSID value" : provider === "kimi-web" ? "access_token value" : "eyJhbGciOi...")
+      ? (provider === "deepseek-web" ? "userToken value" : provider === "gemini-web" ? "__Secure-1PSID value" : provider === "chatgpt-web" ? "__Secure-next-auth.session-token value" : provider === "kimi-web" ? "access_token value" : "eyJhbGciOi...")
       : (isXaiApiKey ? "xai-..." : provider === "qoder" || provider === "qoder-cn" ? "pt-..." : "");
 
   const isAzure = provider === "azure";
@@ -44,8 +46,11 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
     azureEndpoint: "",
     apiVersion: "2024-10-01-preview",
     deployment: "",
+    deploymentMode: "fixed",
+    deploymentNames: "",
     organization: "",
   });
+  const azurePool = parseAzureDeploymentNames(azureData.deploymentNames);
   const [cloudflareData, setCloudflareData] = useState({ accountId: "" });
   const [region, setRegion] = useState(defaultRegion);
   const [validating, setValidating] = useState(false);
@@ -139,6 +144,18 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
   const [bulkResult, setBulkResult] = useState(null); // { success, failed }
   const [bulkProgress, setBulkProgress] = useState(null); // { done, total } while bulk import runs
 
+  // Prefill the connection name as "<provider> <n>" using the indexes already
+  // taken. existingNames arrives as a new array every render, so depend on a
+  // stable key to avoid resetting what the user is typing.
+  const existingNamesKey = (existingNames || []).join("\n");
+  useEffect(() => {
+    if (!isOpen) return;
+    const names = existingNamesKey ? existingNamesKey.split("\n") : [];
+    // Reset to the suggested name whenever the dialog opens.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setFormData((prev) => ({ ...prev, name: nextConnectionName(providerName || provider, names) }));
+  }, [isOpen, providerName, provider, existingNamesKey]);
+
   const buildProviderSpecificData = () => {
     const data = {};
     if (formData.proxyPoolId && formData.proxyPoolId !== NONE_PROXY_POOL_VALUE) {
@@ -153,6 +170,8 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
         azureEndpoint: azureData.azureEndpoint,
         apiVersion: azureData.apiVersion,
         deployment: azureData.deployment,
+        deploymentMode: azureData.deploymentMode,
+        ...(azureData.deploymentMode === "pool" ? { enabledModels: azurePool } : {}),
         organization: azureData.organization,
       });
     }
@@ -570,6 +589,7 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
                 onChange={(e) => setAzureData({ ...azureData, apiVersion: e.target.value })}
                 placeholder="2024-10-01-preview"
               />
+              <AzureDeploymentPoolFields data={azureData} onChange={setAzureData} />
               <Input
                 label="Organization"
                 value={azureData.organization}
@@ -609,7 +629,7 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
         </p>
 
         <div className="flex gap-2">
-          <Button onClick={handleSubmit} fullWidth disabled={saving || (!isOllamaLocal && (!formData.name || !formData.apiKey)) || (isCompatible && !formData.defaultModel.trim()) || (isAzure && (!azureData.azureEndpoint || !azureData.deployment || !azureData.organization)) || (isCloudflareAi && !cloudflareData.accountId)}>
+          <Button onClick={handleSubmit} fullWidth disabled={saving || (!isOllamaLocal && (!formData.name || !formData.apiKey)) || (isCompatible && !formData.defaultModel.trim()) || (isAzure && (!azureData.azureEndpoint || !azureData.deployment || !azureData.organization || (azureData.deploymentMode === "pool" && !azurePool.length))) || (isCloudflareAi && !cloudflareData.accountId)}>
             {saving ? "Saving..." : "Save"}
           </Button>
           <Button onClick={handleClose} variant="ghost" fullWidth>

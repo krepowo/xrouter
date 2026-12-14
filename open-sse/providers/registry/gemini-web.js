@@ -22,10 +22,12 @@ export default {
   authHint: "Wajib salin __Secure-1PSID dan __Secure-1PSIDTS (format: __Secure-1PSID=...; __Secure-1PSIDTS=...). Ambil di gemini.google.com -> F12 -> Application -> Storage -> Cookies. (Tips: Gunakan Firefox agar sesi awet dan tidak terikat hardware/DBSC Chrome).",
   transport: {
     baseUrl: "https://gemini.google.com/app",
-    format: "gemini-web",
+    // The cookie executor bridges this text-only web API to OpenAI tool calls.
+    format: "openai",
     authType: "cookie",
   },
   models: [
+    { id: "gemini-auto", name: "Gemini Auto (Account Default)", contextLength: 1048576 },
     { id: "gemini-4-argon", name: "Gemini 4 Argon (1M ctx)", contextLength: 1048576 },
     { id: "gemini-3.1-pro", name: "Gemini 3.1 Pro (1M ctx)", contextLength: 1048576 },
     { id: "gemini-3.1-pro-preview", name: "Gemini 3.1 Pro Preview (1M ctx)", contextLength: 1048576 },

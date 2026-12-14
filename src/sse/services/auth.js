@@ -1,19 +1,56 @@
-import { getProviderConnections, validateApiKey, updateProviderConnection, getSettings, getProxyPools } from "@/lib/localDb";
+import { getProviderConnections, getProviderConnectionById, validateApiKey, updateProviderConnection, getSettings, getProxyPools } from "@/lib/localDb";
 import { resolveConnectionProxyConfig, pickProxyPoolId, quarantineProxy, isProxyQuarantined } from "@/lib/network/connectionProxy";
-import { formatRetryAfter, checkFallbackError, isModelLockActive, buildModelLockUpdate, getEarliestModelLockUntil } from "open-sse/services/accountFallback.js";
+import { formatRetryAfter, checkFallbackError, isModelLockActive, buildModelLockUpdate, getEarliestModelLockUntil, isFreePiCreditOrCapError, isFreePiFreeBypass, MODEL_LOCK_PREFIX, MODEL_LOCK_ALL } from "open-sse/services/accountFallback.js";
 import { MAX_RATE_LIMIT_COOLDOWN_MS } from "open-sse/config/errorConfig.js";
+import { getAzureDeploymentPool } from "open-sse/providers/azureDeployment.js";
 import { resolveProviderId, FREE_PROVIDERS, FREE_TIER_PROVIDERS, AI_PROVIDERS } from "@/shared/constants/providers.js";
 import { getAntigravityQuotaCache, getAntigravityModelQuota } from "./antigravityQuota.js";
 import { resolveAgyTransport } from "open-sse/executors/agyCliExecutor.js";
-import { getAffinityConnectionId, setAffinityConnection, touchAffinity, clearAffinity } from "./conversationAffinity.js";
+import { getAffinityConnectionId, setAffinityConnection, touchAffinity, clearAffinity, hydrateAffinity } from "./conversationAffinity.js";
 import { tripCircuitBreaker, isCircuitBreakerOpen, recordCircuitSuccess } from "./circuitBreaker.js";
 import { cooldownRegistry } from "./cooldownRegistry.js";
+import { createHash } from "node:crypto";
+import { callerFingerprint, rememberServed, servedForThread } from "./callerSticky.js";
+import { recoverCodexRateLimitLocks } from "./codexQuotaRecovery.js";
+import { recoverClaudeRateLimitLocks, isClaudeUsageAvailable } from "./claudeQuotaRecovery.js";
+
+// Providers whose usage endpoint can prove an upstream rate limit was reset early.
+const RATE_LIMIT_RECOVERY = {
+  codex: recoverCodexRateLimitLocks,
+  claude: recoverClaudeRateLimitLocks,
+};
 
 export { apiKeyGateFailure, shouldLogAuthFailure } from "./keyGate.js";
 import * as log from "../utils/logger.js";
 
-// Mutex to prevent race conditions during account selection
-let selectionMutex = Promise.resolve();
+// lastUsedAt is telemetry, not a routing input for FreePI: least-loaded picks by
+// live queue depth. Writing it once per request cost a SQLite transaction per
+// request (measured ~64 write syscalls/request end to end, WAL churn included).
+// One write per connection per window carries the same information.
+const TOUCH_INTERVAL_MS = Math.max(0, Number(process.env.XR_CONNECTION_TOUCH_MS ?? 5000) || 0);
+const AUTH_SELECTION_GLOBAL_KEY = "__xrouterAuthSelectionState";
+const authSelectionState =
+  globalThis[AUTH_SELECTION_GLOBAL_KEY] && typeof globalThis[AUTH_SELECTION_GLOBAL_KEY] === "object"
+    ? globalThis[AUTH_SELECTION_GLOBAL_KEY]
+    : (globalThis[AUTH_SELECTION_GLOBAL_KEY] = {
+        touchedAt: new Map(),
+        freePiRoundRobinWarned: new Set(),
+        selectionMutex: Promise.resolve(),
+      });
+const { touchedAt, freePiRoundRobinWarned: FREE_PI_ROUND_ROBIN_WARNED } = authSelectionState;
+
+function touchConnection(connection) {
+  if (!connection?.id) return;
+  if (TOUCH_INTERVAL_MS > 0) {
+    const now = Date.now();
+    const last = touchedAt.get(connection.id) || 0;
+    if (now - last < TOUCH_INTERVAL_MS) return;
+    touchedAt.set(connection.id, now);
+    if (touchedAt.size > 2000) touchedAt.clear(); // pool churn guard
+  }
+  updateProviderConnection(connection.id, { lastUsedAt: new Date().toISOString() })
+    .catch((err) => log.warn("AUTH", `lastUsedAt touch failed for ${connection.id?.slice(0, 8)}: ${err.message}`));
+}
 
 const GITHUB_MONTHLY_USAGE_LIMIT = "you've reached your additional usage limit for your plan";
 
@@ -32,6 +69,38 @@ function githubMonthlyResetMs(status, errorText, provider) {
  * @param {string|null} model - Model name for per-model rate limit filtering
  */
 export async function getProviderCredentials(provider, excludeConnectionIds = null, model = null, options = {}) {
+  const credentials = await selectProviderCredentials(provider, excludeConnectionIds, model, options);
+  const providerId = resolveProviderId(provider);
+  const recoverRateLimitLocks = RATE_LIMIT_RECOVERY[providerId];
+  if (!recoverRateLimitLocks) return credentials;
+
+  // A Codex or Claude usage limit can be reset outside router (for example a
+  // reset credit/grant consumed in the vendor app). The model lock only stores
+  // the old reset deadline, so ask the live usage endpoint whether it still holds.
+  // While another account serves the request, probe the locked ones in the
+  // background (throttled per connection) so a reset is picked up without delay.
+  if (!credentials?.allRateLimited) {
+    recoverRateLimitLocks(providerId, model);
+    return credentials;
+  }
+
+  // Every account is locked: wait for the probe, then select again.
+  if (!await recoverRateLimitLocks(providerId, model)) return credentials;
+  return selectProviderCredentials(provider, excludeConnectionIds, model, options);
+}
+
+async function selectProviderCredentials(provider, excludeConnectionIds = null, model = null, options = {}) {
+  // Pins are restored from the database at boot. Waiting here (a resolved promise after
+  // the first call) keeps the first request after a restart on its own account instead
+  // of missing the pin and getting a 403.
+  await hydrateAffinity();
+
+  // A continuation carries assistant turns; a first turn does not.
+  const _body = options?.body || {};
+  const _turnCount = Array.isArray(_body.messages) ? _body.messages.length
+    : Array.isArray(_body.input) ? _body.input.length : 0;
+  const callerKey = callerFingerprint(options?.apiKey);
+  const isContinuation = _turnCount >= 3;
   // Normalize to Set for consistent handling
   const excludeSet = excludeConnectionIds instanceof Set
     ? excludeConnectionIds
@@ -39,11 +108,12 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
   const preferredConnectionId = options?.preferredConnectionId || null;
   const conversationKey = options?.conversationKey || null;
   const requestedModel = options?.requestedModel || model;
+  const requiredAuthType = options?.authType;
   const body = options?.body || null;
-  // Acquire mutex to prevent race conditions
-  const currentMutex = selectionMutex;
+  // Acquire shared mutex to prevent race conditions across ESM and Next.js realms
+  const currentMutex = authSelectionState.selectionMutex;
   let resolveMutex;
-  selectionMutex = new Promise(resolve => { resolveMutex = resolve; });
+  authSelectionState.selectionMutex = new Promise(resolve => { resolveMutex = resolve; });
 
   try {
     await currentMutex;
@@ -156,11 +226,15 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
             connectionNoProxy: resolvedProxy.connectionNoProxy,
             connectionProxyPoolId: resolvedProxy.proxyPoolId || pickedId || null,
             vercelRelayUrl: resolvedProxy.vercelRelayUrl || "",
+            strictProxy: resolvedProxy.strictProxy === true || providerId === "kilo-free",
             },
             };
     }
 
-    const connections = await getProviderConnections({ provider: providerId, isActive: true });
+    const activeConnections = await getProviderConnections({ provider: providerId, isActive: true });
+    const connections = requiredAuthType
+      ? activeConnections.filter((connection) => connection.authType === requiredAuthType)
+      : activeConnections;
     log.debug("AUTH", `${provider} | total connections: ${connections.length}, excludeIds: ${excludeSet.size > 0 ? [...excludeSet].join(",") : "none"}, model: ${model || "any"}`);
 
     if (connections.length === 0) {
@@ -188,14 +262,23 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
     // Antigravity quota cache is lazy: only populated after that account returns 409/429.
     const isAntigravity = providerId === "antigravity";
     const antigravityQuotaCache = isAntigravity && model ? getAntigravityQuotaCache() : null;
+    const isAzureDeployment = providerId === "azure" && model;
+    const azurePoolOwnsModel = isAzureDeployment && connections.some((conn) =>
+      getAzureDeploymentPool(conn.providerSpecificData).includes(model));
 
     // Filter out model-locked, excluded, circuit-broken, cooldown-quarantined, and Antigravity quota-exhausted connections.
     const availableConnections = connections.filter(c => {
       if (excludeSet.has(c.id)) return false;
-      if (isModelLockActive(c, model)) return false;
-      if (isCircuitBreakerOpen(c.id)) return false;
-      if (cooldownRegistry.isCooling(c.id)) return false;
+      if (isModelLockActive(c, model, providerId)) return false;
+      const bypassAccountBillingLock = isFreePiFreeBypass(c, providerId, model);
+      if (!bypassAccountBillingLock && isCircuitBreakerOpen(c.id)) return false;
+      if (!bypassAccountBillingLock && cooldownRegistry.isCooling(c.id)) return false;
       if (model && cooldownRegistry.isCooling(`${c.id}|${model}`)) return false;
+      if (isAzureDeployment) {
+        const data = c.providerSpecificData;
+        if (data?.deploymentMode === "pool" && !getAzureDeploymentPool(data).includes(model)) return false;
+        if (data?.deploymentMode !== "pool" && azurePoolOwnsModel && data?.deployment !== model) return false;
+      }
       const enabled = c.providerSpecificData?.enabledModels;
       if (providerId === "codex" && Array.isArray(enabled) && enabled.length && requestedModel && !enabled.includes(requestedModel)) return false;
       // Antigravity: skip if live quota exhausted for this model
@@ -214,7 +297,7 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
     log.debug("AUTH", `${provider} | available: ${availableConnections.length}/${connections.length}`);
     connections.forEach(c => {
       const excluded = excludeSet.has(c.id);
-      const locked = isModelLockActive(c, model);
+      const locked = isModelLockActive(c, model, providerId);
       if (excluded || locked) {
         const lockUntil = getEarliestModelLockUntil(c);
         log.debug("AUTH", `  → ${c.id?.slice(0, 8)} | ${excluded ? "excluded" : ""} ${locked ? `modelLocked(${model}) until ${lockUntil}` : ""}`);
@@ -223,7 +306,7 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
 
     if (availableConnections.length === 0) {
       // Find earliest persistent lock or lazy Antigravity quota-cache reset for retry timing.
-      const lockedConns = connections.filter(c => isModelLockActive(c, model));
+      const lockedConns = connections.filter(c => isModelLockActive(c, model, providerId));
       const expiries = lockedConns.map(c => getEarliestModelLockUntil(c)).filter(Boolean);
       if (isAntigravity && model && antigravityQuotaCache) {
         connections.forEach((c) => {
@@ -291,10 +374,10 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
             connection = affinityConn;
             log.info("CACHE_AFFINITY", `${provider} | warm KV-cache match → sticky on ${connection.id?.slice(0, 8)} (${connection.name || connection.email || "unnamed"})`);
             touchAffinity(providerId, conversationKey, connection.id);
-            await updateProviderConnection(connection.id, {
-              lastUsedAt: new Date().toISOString(),
-              consecutiveUseCount: (connection.consecutiveUseCount || 0) + 1
-            });
+            // Same telemetry, one throttled write instead of one transaction per turn.
+            // The affinity path bypasses the round-robin branch, so its sticky counter is
+            // not read from here; lastUsedAt is what keeps recency ordering sane.
+            touchConnection(connection);
             if (resolveProviderId(providerId) === "freepi") {
               try {
                 const { reserveFreePiSlot } = await import("open-sse/executors/freepi.js");
@@ -308,9 +391,37 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
       }
     }
 
+    if (!connection && callerKey && isContinuation && resolveProviderId(providerId) === "freepi") {
+      const prevId = servedForThread(callerKey, body);
+      const prev = prevId ? availableConnections.find((c) => c.id === prevId) : null;
+      if (prev) {
+        connection = prev;
+        log.info("AUTH", `${provider} | continuation with no pin → keeping ${connection.id?.slice(0, 8)} (history rewritten?)`);
+        try {
+          const { reserveFreePiSlot } = await import("open-sse/executors/freepi.js");
+          reserveFreePiSlot(connection.accessToken || connection.apiKey || "");
+        } catch (_) {}
+        touchConnection(connection);
+        // The key that just missed gets pinned to the account that was already serving
+        // this thread, so the guess above happens once per rewrite, not once per turn.
+        if (conversationKey) {
+          setAffinityConnection(providerId, conversationKey, connection.id);
+          touchAffinity(providerId, conversationKey, connection.id);
+        }
+      }
+    }
+
     if (connection) {
       // skip strategy
-    } else if ((strategy === "least-loaded" || (strategy !== "round-robin" && availableConnections.length > 1)) && resolveProviderId(providerId) === "freepi") {
+    } else if (resolveProviderId(providerId) === "freepi" && (strategy === "least-loaded" || strategy === "round-robin" || availableConnections.length > 1)) {
+      // A stored round-robin setting is never honoured for FreePI: the upstream pins a
+      // conversation to the account that started it, so rotating accounts makes the next
+      // turn fail with "belongs to another free-pi account" (403). Say so once per process
+      // instead of silently rewriting the config, then pick by queue depth like usual.
+      if (strategy === "round-robin" && !FREE_PI_ROUND_ROBIN_WARNED.has(providerId)) {
+        FREE_PI_ROUND_ROBIN_WARNED.add(providerId);
+        log.warn?.("AUTH", `${provider} | round-robin is not usable with FreePI (conversations are pinned to one account) → using least-loaded`);
+      }
       // FreePI allows exactly one in-flight request per token, so recency is the
       // wrong signal — each account's own queue depth is. Pick the account nobody
       // is waiting on; when all are busy, take the shortest queue instead of
@@ -332,10 +443,7 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
       if (bestLoad > 0) {
         log.info("AUTH", `${provider} | all accounts busy (shortest queue ${bestLoad}) → least-loaded ${connection.id?.slice(0, 8)}`);
       }
-      await updateProviderConnection(connection.id, {
-        lastUsedAt: new Date().toISOString(),
-        consecutiveUseCount: (connection.consecutiveUseCount || 0) + 1,
-      });
+      touchConnection(connection);
     } else if (strategy === "round-robin") {
       const stickyLimit = providerOverride.stickyRoundRobinLimit || settings.stickyRoundRobinLimit || 3;
 
@@ -410,6 +518,10 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
       }
     }
 
+    if (connection && callerKey && resolveProviderId(providerId) === "freepi") {
+      rememberServed(callerKey, connection.id, body);
+    }
+
     const resolvedProxy = await resolveConnectionProxyConfig(connectionSpecificData);
 
     return {
@@ -433,6 +545,9 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
         vercelRelayUrl: resolvedProxy.vercelRelayUrl || "",
       },
       connectionId: connection.id,
+      // Eligible accounts left for this request. Executors use it to tell whether an
+      // in-stream overload can still fail over to another account.
+      availableAccountCount: availableConnections.length,
       // Include current status for optimization check
       testStatus: connection.testStatus,
       lastError: connection.lastError,
@@ -496,34 +611,49 @@ export async function markAccountUnavailable(connectionId, status, errorText, pr
   const githubResetAtMs = githubMonthlyResetMs(status, errorText, provider);
 
   // Provider-specific precise cooldown (e.g. codex usage_limit_reached resets_at) overrides backoff
-  let shouldFallback, cooldownMs, shouldLock, newBackoffLevel;
+  let shouldFallback, cooldownMs, shouldLock, newBackoffLevel, retryOther;
   if (githubResetAtMs) {
     shouldFallback = true;
     cooldownMs = githubResetAtMs - Date.now();
     newBackoffLevel = 0;
   } else if (resetsAtMs && resetsAtMs > Date.now()) {
     shouldFallback = true;
-    // Antigravity quota API provides exact per-model resetAt. Do not truncate it.
-    cooldownMs = resolveProviderId(provider) === "antigravity"
+    // Antigravity quota API and Anthropic's unified 5h/7d windows provide an
+    // exact reset. Do not truncate those to the generic 30-minute cap.
+    const providerId = resolveProviderId(provider);
+    cooldownMs = providerId === "antigravity" || providerId === "claude"
       ? resetsAtMs - Date.now()
       : Math.min(resetsAtMs - Date.now(), MAX_RATE_LIMIT_COOLDOWN_MS);
     newBackoffLevel = 0;
   } else {
-    ({ shouldFallback, cooldownMs, shouldLock, newBackoffLevel } = checkFallbackError(status, errorText, backoffLevel, resolveProviderId(provider)));
+    ({ shouldFallback, cooldownMs, shouldLock, newBackoffLevel, retryOther } = checkFallbackError(status, errorText, backoffLevel, resolveProviderId(provider)));
   }
   // A rejected request is the caller's mistake, so no account gets cooled down.
-  if (shouldLock === false) return { shouldFallback: false, cooldownMs: 0 };
+  // `retryOther` is the exception: the account is healthy but holds no claim on this
+  // conversation (FreePI pins a thread to one account), so the caller must move on
+  // to another account instead of failing the turn.
+  if (shouldLock === false) {
+    if (retryOther) return { shouldFallback: true, cooldownMs: 0, retryOther: true };
+    return { shouldFallback: false, cooldownMs: 0 };
+  }
   if (!shouldFallback) return { shouldFallback: false, cooldownMs: 0 };
 
   const reason = typeof errorText === "string" ? errorText.slice(0, 200) : "Provider error";
-  const lockUpdate = buildModelLockUpdate(githubResetAtMs ? null : model, cooldownMs);
+  const resolvedProvider = resolveProviderId(provider);
+  const freePiCreditError = resolvedProvider === "freepi" && isFreePiCreditOrCapError(status, errorText);
+  // Billing exhaustion (402) is account-wide, not model-scoped: lock EVERY
+  // model on the connection (modelLock___all) so rotation cannot serve the same
+  // credential under a different model name. FreePI is the exception: its
+  // free_unlimited models still succeed with 0 daily credits, so scope credit/cap locks to the model.
+  const isAccountWideBilling = status === 402 && !(freePiCreditError && model);
+  const lockUpdate = buildModelLockUpdate(githubResetAtMs || isAccountWideBilling ? null : model, cooldownMs);
   const connName = conn?.displayName || conn?.name || conn?.email || connectionId.slice(0, 8);
   const settings = await getSettings();
 
   // If an account is permanently dead (401 invalid key, 403 forbidden/banned, 402 out of credits/insufficient balance),
   // auto-delete it immediately when autoDeleteDeadKeys is enabled.
-  const isDeadAuth = status === 401 || status === 403;
-  const isOutOfCredits = status === 402 || (typeof errorText === "string" && (
+  const isDeadAuth = status === 401 || (status === 403 && !freePiCreditError);
+  const rawOutOfCredits = status === 402 || (typeof errorText === "string" && (
     errorText.toLowerCase().includes("insufficient_quota") ||
     errorText.toLowerCase().includes("quota exceeded") ||
     errorText.toLowerCase().includes("out of credits") ||
@@ -531,6 +661,8 @@ export async function markAccountUnavailable(connectionId, status, errorText, pr
     errorText.toLowerCase().includes("token quota exhausted") ||
     errorText.toLowerCase().includes("invalid_api_key")
   ));
+
+  const isOutOfCredits = !freePiCreditError && rawOutOfCredits;
 
   if (settings.autoDeleteDeadKeys === true || settings.autoPruneDeadConnections === true) {
     if (isDeadAuth || isOutOfCredits) {
@@ -645,6 +777,73 @@ export async function clearAccountError(connectionId, currentConnection, model =
   }
 
   await updateProviderConnection(connectionId, clearObj);
+}
+
+const RATE_LIMIT_STATUS = 429;
+
+function getWindowRemainingPercent(window) {
+  if (!window || typeof window !== "object" || window.unlimited) return null;
+  if (typeof window.remainingPercentage === "number") return window.remainingPercentage;
+  const total = Number(window.total);
+  const used = Number(window.used);
+  if (total > 0 && Number.isFinite(used)) return ((total - used) / total) * 100;
+  return null;
+}
+
+/** True only when the usage read measured at least one window and none is exhausted. */
+function hasQuotaCapacity(quotas) {
+  const measured = Object.values(quotas || {}).map(getWindowRemainingPercent).filter((v) => v !== null);
+  return measured.length > 0 && measured.every((v) => v > 0);
+}
+
+/** Whether a usage read proves the upstream limit behind this lock key is free again. */
+function isLockReleasedByUsage(provider, usage, lockKey) {
+  if (provider === "codex") return usage.limitReached === false;
+  if (provider === "claude") {
+    const model = lockKey === MODEL_LOCK_ALL ? null : lockKey.slice(MODEL_LOCK_PREFIX.length);
+    return isClaudeUsageAvailable(usage, model);
+  }
+  return hasQuotaCapacity(usage.quotas);
+}
+
+/**
+ * Unlock a 429-limited account when a usage read shows its quota is available again
+ * (reset or quota bought outside router). Other errors (401/403/5xx) are left alone.
+ * @param {string} connectionId
+ * @param {object} usage - result of getUsageForProvider
+ * @param {number} readStartedAt - ms timestamp taken before the usage read
+ * @returns {Promise<boolean>} true when the account was unlocked
+ */
+export async function releaseRateLimitFromUsage(connectionId, usage, readStartedAt) {
+  if (!usage?.quotas || usage.message) return false;
+  // Re-read: a fresh 429 may have landed while usage was in flight.
+  const conn = await getProviderConnectionById(connectionId);
+  if (!conn || Number(conn.errorCode) !== RATE_LIMIT_STATUS) return false;
+  if (new Date(conn.lastErrorAt).getTime() > readStartedAt) return false;
+
+  const now = Date.now();
+  const lockKeys = Object.keys(conn).filter((k) => k.startsWith(MODEL_LOCK_PREFIX) && conn[k]);
+  const activeLocks = lockKeys.filter((k) => new Date(conn[k]).getTime() > now);
+  let released;
+  if (activeLocks.length) {
+    released = activeLocks.filter((k) => isLockReleasedByUsage(conn.provider, usage, k));
+    if (released.length === 0) return false;
+  } else {
+    // Locks already expired but the 429 status stayed: clear it only when usage proves capacity.
+    if (!isLockReleasedByUsage(conn.provider, usage, MODEL_LOCK_ALL)) return false;
+    released = [];
+  }
+
+  // Clear the released locks plus any expired ones.
+  const update = Object.fromEntries(lockKeys
+    .filter((k) => released.includes(k) || !activeLocks.includes(k))
+    .map((k) => [k, null]));
+  if (released.length === activeLocks.length) {
+    Object.assign(update, { testStatus: "active", lastError: null, errorCode: null, lastErrorAt: null, backoffLevel: 0 });
+  }
+  await updateProviderConnection(conn.id, update);
+  log.info("AUTH", `${conn.provider} | usage shows quota available, released ${released.length || "stale"} 429 lock(s) for ${conn.id?.slice(0, 8)}`);
+  return true;
 }
 
 /**

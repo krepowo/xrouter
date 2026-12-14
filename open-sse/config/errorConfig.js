@@ -55,6 +55,12 @@ export const MAX_RATE_LIMIT_COOLDOWN_MS = 30 * 60 * 1000;
 const COOLDOWN = {
   long: 2 * 60 * 1000,
   short: 5 * 1000,
+  // Billing exhaustion (402) is account-wide and does not self-heal within
+  // minutes; holding the key in rotation for only the 2-minute long cooldown
+  // meant the router kept re-picking exhausted accounts. Lock it out for a
+  // full day instead. A successful call (credit restored) still clears the
+  // state immediately via clearAccountError.
+  billing: 24 * 60 * 60 * 1000,
 };
 
 /**
@@ -82,14 +88,28 @@ export const ERROR_RULES = [
 
   // --- Text-based rules (checked first, order = priority) ---
   // FreePI specific rules: model refusal & conversation ownership are request-scoped, not fatal to the account
-  { provider: "freepi", text: "belongs to another free-pi account", cooldownMs: 0, lock: false },
+  // Wrong account for this conversation, not a bad credential: try another account
+  // (the owner is found by elimination) without cooling anything down.
+  { provider: "freepi", text: "belongs to another free-pi account", cooldownMs: 0, lock: false, retryOther: true },
   { provider: "freepi", text: "model_requires_credits", cooldownMs: 0, lock: false },
+  { provider: "freepi", text: "daily_cap", cooldownMs: COOLDOWN.billing },
+  { provider: "freepi", text: "hourly_ceiling", backoff: true },
+  { provider: "freepi", text: "insufficient_credits", cooldownMs: COOLDOWN.billing },
+  // This free-pi account has no vision. The 403 is about the shape of THIS request,
+  // not the health of the token: locking the (single) account turned one image in a
+  // prompt into a two-minute outage for the whole model. Fail the request, keep the
+  // account. Image parts are stripped before the call in executors/freepi.js.
+  { provider: "freepi", text: "image_input_not_allowed", cooldownMs: 0, lock: false },
   // Our own admission control. A full queue or an expired wait says nothing about
   // the account: locking it here turned a client-side backpressure signal into a
   // 503 "provider down" plus a 2s cooldown on a perfectly healthy token. Rotate to
   // another account (or fail as 429) and leave the account alone.
   { provider: "freepi", text: "queue_overflow", cooldownMs: 0, lock: false },
   { provider: "freepi", text: "queue_timeout", cooldownMs: 0, lock: false },
+  // Single-concurrency upstream overlap ("one request at a time") is transient contention,
+  // not quota exhaustion: rotate unpinned turns to another account without locking this one.
+  { provider: "freepi", text: "one request at a time", cooldownMs: 0, lock: false, retryOther: true },
+  { provider: "freepi", text: "\"code\":\"concurrent\"", cooldownMs: 0, lock: false, retryOther: true },
   { provider: "codex", text: "model is not supported when using codex with a chatgpt account", cooldownMs: MAX_RATE_LIMIT_COOLDOWN_MS },
   // Intl gateway blocks affect the account/IP, so let the connection back off.
   { provider: "codebuddy-intl", text: "request illegal", backoff: true },
@@ -99,6 +119,19 @@ export const ERROR_RULES = [
   { text: "improperly formed request", cooldownMs: COOLDOWN.long },
   { text: "rate limit",               backoff: true },
   { text: "too many requests",        backoff: true },
+  // Groq reports a per-minute token quota (TPM) as HTTP 413 with its own
+  // `rate_limit_exceeded` code in the body (#5981). Without these rules the 413
+  // fell through to the request-scoped branch: no model lock, no backoff, so the
+  // fallback strategy retried the same groq member first on every new request
+  // for the whole quota window. The provider's own classification is authoritative.
+  { text: "rate_limit_exceeded",      backoff: true },
+  { text: "tokens per minute",        backoff: true },
+  { text: "requests per minute",      backoff: true },
+  // Canonical Gemini/OpenAI quota wording (#5982) — "quota exceeded" never
+  // matches "You exceeded your current quota", so a quota error surfacing
+  // through the all-accounts-locked 503 envelope only got the generic
+  // transient cooldown instead of rate-limit backoff.
+  { text: "exceeded your current quota", backoff: true },
   { text: "concurrency limit",        cooldownMs: COOLDOWN.short },
   { text: "quota exceeded",           backoff: true },
   { text: "insufficient credit",      backoff: true },
@@ -117,7 +150,7 @@ export const ERROR_RULES = [
 
   // --- Status-based rules (fallback when text doesn't match) ---
   { status: 401, cooldownMs: COOLDOWN.long },
-  { status: 402, cooldownMs: COOLDOWN.long },
+  { status: 402, cooldownMs: COOLDOWN.billing },
   { status: 403, cooldownMs: COOLDOWN.long },
   { status: 404, cooldownMs: COOLDOWN.long },
   { status: 429, backoff: true },

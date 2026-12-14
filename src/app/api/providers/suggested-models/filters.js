@@ -46,6 +46,7 @@ export const FALLBACK_SUGGESTIONS = {
     { id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash", isFree: true },
     { id: "glm-5.3-flash", name: "GLM 5.3 Flash", isFree: true },
     { id: "deepseek-v4-flash", name: "DeepSeek V4 Flash", isFree: true },
+    { id: "savant-1.4", name: "Savant 1.4", isFree: true },
   ],
   "opencode-free": (opencodeRegistry.models || [])
     .filter((m) => typeof m?.id === "string" && m.id)
@@ -79,6 +80,17 @@ export const FILTERS = {
         };
       })
       .sort((a, b) => Number(b.isFree) - Number(a.isFree) || (b.contextLength || 0) - (a.contextLength || 0)),
+
+  "kilo-free": (models) =>
+    (Array.isArray(models) ? models : [])
+      .filter((m) => m?.isFree === true && m.id !== "scaledown/toolcall:free")
+      .map((m) => ({
+        id: m.id,
+        name: m.name || m.id,
+        contextLength: m.context_length,
+        isFree: true,
+      }))
+      .sort((a, b) => (b.contextLength || 0) - (a.contextLength || 0)),
 
   // Whole catalogue, not just the free tier: the provider panel shows every id
   // and separates the groups itself. `isFree` rides along so that grouping is

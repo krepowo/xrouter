@@ -41,16 +41,23 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+const RECONNECT_UNSUPPORTED_PROVIDERS = new Set(["kiro", "cursor", "zed", "gitlab", "codex", "xai", "trae", "windsurf", "xiaomi-mimo", "aws-quick", "adcode"]);
+
 export default function ProviderDetailPage() {
   const params = useParams();
   const router = useRouter();
   const providerId = params.id;
+  // FreePI pins every conversation to the account that started it; rotating accounts
+  // makes the next turn fail with "This conversation belongs to another free-pi
+  // account". So round-robin is not offered for this provider at all.
+  const isFreePiStrategyPage = resolveProviderId(providerId) === "freepi";
   const { getCaps } = useModelCaps();
   const [connections, setConnections] = useState([]);
   const [loading, setLoading] = useState(true);
   const [providerNode, setProviderNode] = useState(null);
   const [proxyPools, setProxyPools] = useState([]);
   const [showOAuthModal, setShowOAuthModal] = useState(false);
+  const [reconnectConnectionId, setReconnectConnectionId] = useState(null);
   const [showXiaomiMimoModal, setShowXiaomiMimoModal] = useState(false);
   const [showIFlowCookieModal, setShowIFlowCookieModal] = useState(false);
   const [showAdcodeModal, setShowAdcodeModal] = useState(false);
@@ -177,9 +184,12 @@ export default function ProviderDetailPage() {
   const authModes = providerInfo?.authModes || [];
   const isOAuth = !!OAUTH_PROVIDERS[providerId] || (!!FREE_PROVIDERS[providerId] && !authModes.includes("apikey") && providerInfo?.authType !== "apikey") || authModes.includes("oauth");
   const supportsApiKeyAuth = !!APIKEY_PROVIDERS[providerId] || authModes.includes("apikey") || providerInfo?.authType === "apikey";
+  // Reconnect reuses the generic OAuthModal → /exchange or /poll. Providers with their own
+  // login modal or a server-side proxy that saves the connection itself are not wired yet.
+  const supportsReconnect = isOAuth && !RECONNECT_UNSUPPORTED_PROVIDERS.has(providerId);
   const isFreeNoAuth = !!(FREE_PROVIDERS[providerId]?.noAuth || AI_PROVIDERS[providerId]?.noAuth);
   const staticModels = getModelsByProviderId(providerId);
-  const models = (providerId === "cursor" || providerId === "zed" || providerId === "antigravity") && liveModels.length > 0
+  const models = (providerId === "cursor" || providerId === "zed" || providerId === "antigravity" || providerId === "gemini-web" || providerId === "chatgpt-web") && liveModels.length > 0
     ? liveModels
     : staticModels;
   const providerAlias = getProviderAlias(providerId);
@@ -192,6 +202,7 @@ export default function ProviderDetailPage() {
     providerId === "xai" ? "Grok Build OAuth"
     : providerId === "grok-cli" ? "Grok CLI Device Login"
     : providerId === "kimi" ? "Kimi Coding OAuth"
+    : (providerId === "opencode-go" || providerId === "opencode-zen") ? "OpenCode Console Sign-in"
     : providerId === "xiaomi-mimo" ? "MiMo Account Login"
     : providerId === "adcode" ? "Connect ADCode Account"
     : "OAuth";
@@ -406,9 +417,12 @@ export default function ProviderDetailPage() {
         setProviderNode(data.node);
         await fetchConnections();
         setShowEditNodeModal(false);
+        return { ok: true };
       }
+      return { error: data.error || "Failed to update provider node." };
     } catch (error) {
       console.log("Error updating provider node:", error);
+      return { error: "Unable to update the provider node. Please try again." };
     }
   };
 
@@ -530,7 +544,7 @@ export default function ProviderDetailPage() {
   // connection list changes - no polling, no loop.
   // Cursor path is statement-identical to before; zed adds error surfacing.
   useEffect(() => {
-    const isLiveCatalog = providerId === "cursor" || providerId === "zed" || providerId === "antigravity";
+    const isLiveCatalog = providerId === "cursor" || providerId === "zed" || providerId === "antigravity" || providerId === "gemini-web" || providerId === "chatgpt-web";
     if (!isLiveCatalog) {
       setLiveModels([]);
       return;
@@ -902,6 +916,18 @@ export default function ProviderDetailPage() {
     // MiMo authenticates through its own modal — close it too, otherwise it
     // stays on screen over the refreshed connection list.
     setShowXiaomiMimoModal(false);
+    setReconnectConnectionId(null);
+  };
+
+  const closeOAuthModal = () => {
+    setShowOAuthModal(false);
+    setReconnectConnectionId(null);
+  };
+
+  const handleReconnect = (connection) => {
+    setShowEditModal(false);
+    setReconnectConnectionId(connection.id);
+    setShowOAuthModal(true);
   };
 
   const handleIFlowCookieSuccess = () => {
@@ -1266,7 +1292,9 @@ export default function ProviderDetailPage() {
         {/* Custom models first */}
         {customModelRows.map((model) => {
           const liveModel = suggestedModels.find((s) => s.id === model.id);
-          const isFree = liveModel !== undefined ? liveModel.isFree : false;
+          const isFree = liveModel !== undefined
+            ? liveModel.isFree
+            : (isFreeNoAuth || model.id.toLowerCase().endsWith("-free") || model.id.toLowerCase().includes("free"));
           return (
             <ModelRow
               key={`${model.source}-${model.fullModel}`}
@@ -1301,7 +1329,9 @@ export default function ProviderDetailPage() {
             ([, m]) => m === fullModel || m === oldFormatModel
           )?.[0];
           const liveModel = suggestedModels.find((s) => s.id === model.id);
-          const isFree = liveModel !== undefined ? liveModel.isFree : model.isFree;
+          const isFree = liveModel !== undefined
+            ? liveModel.isFree
+            : (model.isFree || isFreeNoAuth || model.id.toLowerCase().endsWith("-free"));
           return (
             <ModelRow
               key={model.id}
@@ -1513,11 +1543,11 @@ export default function ProviderDetailPage() {
             }}
           >
             {/custom-openai/i.test(getHeaderIconPath()) ? (
-              <CustomCompatibleIcon variant="openai" size={48} className="rounded-lg" />
+              <CustomCompatibleIcon variant="openai" size={34} />
             ) : /custom-anthropic/i.test(getHeaderIconPath()) ? (
-              <CustomCompatibleIcon variant="anthropic" size={48} className="rounded-lg" />
+              <CustomCompatibleIcon variant="anthropic" size={34} />
             ) : /custom-moonshot/i.test(getHeaderIconPath()) ? (
-              <CustomCompatibleIcon variant="moonshot" size={48} className="rounded-lg" />
+              <CustomCompatibleIcon variant="moonshot" size={34} />
             ) : headerImgError || !getHeaderIconPath() ? (
               <span className="text-sm font-bold text-primary">
                 {providerInfo.textIcon || providerInfo.id.slice(0, 2).toUpperCase()}
@@ -1528,7 +1558,7 @@ export default function ProviderDetailPage() {
                 alt={providerInfo.name}
                 width={48}
                 height={48}
-                className="max-h-12 max-w-12 rounded-lg object-contain"
+                className={`max-h-12 max-w-12 rounded-lg object-contain ${/kilo-free/i.test(getHeaderIconPath() || "") ? "p-1.5 dark:invert" : ""}`.trim()}
                 sizes="48px"
                 onError={() => {
                   markProviderIconMissing(providerInfo.id);
@@ -1723,7 +1753,13 @@ export default function ProviderDetailPage() {
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs text-text-muted font-medium">Strategy</span>
                 <select
-                  value={providerStrategy || "fill-first"}
+                  value={
+                    isFreePiStrategyPage
+                      ? providerStrategy === "round-robin"
+                        ? "least-loaded"
+                        : providerStrategy || "least-loaded"
+                      : providerStrategy || "fill-first"
+                  }
                   onChange={(e) => {
                     const value = e.target.value;
                     const strategy = value === "fill-first" ? null : value;
@@ -1732,11 +1768,11 @@ export default function ProviderDetailPage() {
                   }}
                   className="py-1 px-2 text-xs text-text-main bg-background border border-border rounded-md focus:outline-none focus:border-primary"
                 >
-                  <option value="fill-first">Fill first</option>
-                  <option value="round-robin">Round robin</option>
+                  {!isFreePiStrategyPage && <option value="fill-first">Fill first</option>}
+                  {!isFreePiStrategyPage && <option value="round-robin">Round robin</option>}
                   <option value="least-loaded">Slot-aware (least loaded)</option>
                 </select>
-                {providerStrategy === "round-robin" && (
+                {!isFreePiStrategyPage && providerStrategy === "round-robin" && (
                   <div className="flex items-center gap-1.5">
                     <span className="text-xs text-text-muted">Sticky:</span>
                     <input
@@ -2028,8 +2064,9 @@ export default function ProviderDetailPage() {
           isOpen={showOAuthModal}
           provider={providerId}
           providerInfo={providerInfo}
+          reconnectConnectionId={reconnectConnectionId}
           onSuccess={handleOAuthSuccess}
-          onClose={() => setShowOAuthModal(false)}
+          onClose={closeOAuthModal}
         />
       )}
 
@@ -2071,6 +2108,7 @@ export default function ProviderDetailPage() {
         connection={selectedConnection}
         proxyPools={proxyPools}
         onSave={handleUpdateConnection}
+        onReconnect={supportsReconnect ? handleReconnect : undefined}
         onClose={() => setShowEditModal(false)}
       />
       {isCompatible && (
